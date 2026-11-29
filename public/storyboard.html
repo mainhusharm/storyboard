@@ -587,7 +587,7 @@ async function init(){
     const lbl=LOGFARE_LABELS[x]||AQUA_LABELS[x]||x;
     return `<option value="${x}">${GIZ_CHAT_LABELS[x]||lbl}</option>`;
   }).join('');
-  const IMG_MODEL_LABELS={'aqua:qwen-image-3.0-pro':'Qwen Image 3.0 Pro — AquaDevs','modelscope:qwen-image-2.1':'Qwen Image 2.1 — ModelScope','aqua:nanobanana-pro':'Nano Banana Pro — AquaDevs','aqua:agnes-image':'Agnes Image — AquaDevs',
+  const IMG_MODEL_LABELS={'flama:gemini-nano-banana-2.1':'Nano Banana 2.1 — Flama','aqua:qwen-image-3.0-pro':'Qwen Image 3.0 Pro — AquaDevs','modelscope:qwen-image-2.1':'Qwen Image 2.1 — ModelScope','aqua:nanobanana-pro':'Nano Banana Pro — AquaDevs','aqua:agnes-image':'Agnes Image — AquaDevs',
     'xclis:gpt-image-2.5-sunburst-az':'GPT Image 2.5 Sunburst AZ — xclis','xclis:gpt-image-2.5-sunburst':'GPT Image 2.5 Sunburst — xclis','xclis:gpt-image-2.5-flare-az':'GPT Image 2.5 Flare AZ — xclis','xclis:gpt-image-2.5-flare':'GPT Image 2.5 Flare — xclis'};
   for(const model of m.gizModels||[])if(model.kind==='image')IMG_MODEL_LABELS[model.id]=model.label;
   $('imageModel').innerHTML=m.image.map(x=>`<option value="${x}">${IMG_MODEL_LABELS[x]||x}</option>`).join('');
@@ -872,7 +872,7 @@ let SUBMITTING=false;
   SUBMITTING=true;
   USER_CANCELLED=false;
   try{
-    const r=IS_VERCEL_CLIENT&&(body?.imageModel==='modelscope:qwen-image-2.1'||body?.imageModel?.startsWith('aqua:'))&&['/char-refs','/images'].includes(path) ? await callPhase(path,body) : await api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const r=IS_VERCEL_CLIENT&&isSingleImageModel(body?.imageModel)&&['/char-refs','/images'].includes(path) ? await callPhase(path,body) : await api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
     if(r&&(r.error||r.ok===false)){LOCAL_RESULT='failed';if(r.error){logLocal(`${path}: ${r.error}`,'err');alert(r.error);}}
     else if(IS_VERCEL_CLIENT&&!r?.pending)LOCAL_RESULT=USER_CANCELLED?'cancelled':'complete';
     return r;
@@ -927,7 +927,7 @@ async function imagePhaseBatch(path, body) {
   let result = { ok: true };
   for (let i = 0; i < ids.length; i++) {
     if (USER_CANCELLED) throw new Error('cancelled');
-    logLocal((body.imageModel?.startsWith('aqua:')?'Aqua':'Qwen')+' '+(characters?'reference':'image')+' '+(i+1)+'/'+ids.length+'…');
+    logLocal((body.imageModel?.startsWith('flama:')?'Flama':body.imageModel?.startsWith('aqua:')?'Aqua':'Qwen')+' '+(characters?'reference':'image')+' '+(i+1)+'/'+ids.length+'…');
     // Give each Aqua/Qwen image a fresh Vercel invocation and carry completed references
     // forward; large boards must not share a single 300-second render budget.
     const single = { ...body, characters: CHARS, framesData: FRAMES,
@@ -943,8 +943,11 @@ async function imagePhaseBatch(path, body) {
   }
   return { ...result, ...(characters ? { characters: CHARS } : { frames: FRAMES }) };
 }
+function isSingleImageModel(model) {
+  return model==='flama:gemini-nano-banana-2.1'||model==='modelscope:qwen-image-2.1'||model?.startsWith('aqua:');
+}
 async function callPhase(path, body, opts = {}) {
-  const providerImage = (body?.imageModel === 'modelscope:qwen-image-2.1' || body?.imageModel?.startsWith('aqua:')) && ['/char-refs','/images'].includes(path);
+  const providerImage = isSingleImageModel(body?.imageModel) && ['/char-refs','/images'].includes(path);
   if (IS_VERCEL_CLIENT && providerImage && !opts.singleImage) return imagePhaseBatch(path, body);
   const attempts = opts.attempts || (providerImage ? 1 : 24);
   const timeoutMs = opts.timeoutMs || 280000; // under Vercel's 300s function kill

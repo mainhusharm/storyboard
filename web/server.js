@@ -11,7 +11,11 @@ const { createVault } = require('./vault');
 const { MODEL: MODELSCOPE_IMAGE_MODEL, createModelscopeProvider } = require('./modelscope');
 const giz = require('./giz');
 const flama = require('./flama-video');
-const flamaVideo = flama.createFlamaVideo({ getKey: () => (process.env.FLAMA_API_KEY || process.env.AI_API_KEY || '').trim(), timeout: studioTimeout });
+const { IMAGE_MODEL: FLAMA_IMAGE_MODEL, createFlamaImage, imageMime } = require('./flama-image');
+const getFlamaKey = () => (process.env.FLAMA_API_KEY || process.env.AI_API_KEY || '').trim();
+const flamaVideo = flama.createFlamaVideo({ getKey: getFlamaKey, timeout: studioTimeout });
+const flamaImage = createFlamaImage({ getKey: getFlamaKey, timeout: studioTimeout });
+const isFlamaImageModel = model => model === FLAMA_IMAGE_MODEL;
 const isGiz = (model,kind) => giz.meta(model)?.kind === kind;
 const gizProvider = giz.createGizProvider({ getKey: () => GIZ_API_KEY, log: message => logLine(message) });
 const { Readable } = require('node:stream');
@@ -1992,6 +1996,25 @@ async function aquaImageToFile(url, outPath) {
   return outPath;
 }
 
+async function generateFlamaImage(prompt, ratio, refUrls = [], dir = storyPath('frames')) {
+  const refs = await Promise.all(refUrls.map(url => refImageBuffer(url)));
+  const bytes = await flamaImage(prompt, ratio, refs);
+  await fsp.mkdir(dir, { recursive: true });
+  const out = path.join(dir, `flama_${crypto.randomUUID()}.png`);
+  if (imageMime(bytes) === 'image/png') await fsp.writeFile(out, bytes);
+  else {
+    const temp = out + '.img';
+    try {
+      await fsp.writeFile(temp, bytes);
+      await cropToRatio(temp, '1:1', out); // Convert to PNG without changing the provider's aspect ratio.
+    } catch (e) {
+      await fsp.unlink(out).catch(() => {});
+      throw e;
+    } finally { await fsp.unlink(temp).catch(() => {}); }
+  }
+  return out;
+}
+
 async function generateXclisImage(model, prompt, ratio = '16:9', refBuffer = null) {
   const id = String(model).replace(/^xclis:/, '');
   if (!XCLIS_IMAGE_MODELS.includes(id)) throw new Error('unknown xclis image model: ' + id);
@@ -2177,6 +2200,11 @@ async function submitTask(pathAndQuery, logFn = logLine, outInfo = null) {
   // Logfare image models are not PaxSenix endpoints — render locally and hand the
   // finished file back (waitTask/download understand the logfare-local: marker).
   const lfModel = /[?&]model=([^&]+)/.exec(pq);
+  if (lfModel && isFlamaImageModel(decodeURIComponent(lfModel[1]))) {
+    const query = new URLSearchParams(pq.slice(pq.indexOf('?') + 1));
+    try { return LOGFARE_LOCAL_PREFIX + await generateFlamaImage(query.get('prompt') || '', query.get('ratio') || '1:1'); }
+    catch (e) { e.terminal = true; if (outInfo) outInfo.error = e; logFn(`Flama image: ${e.message}`); return null; }
+  }
   if (lfModel && giz.meta(decodeURIComponent(lfModel[1]))) {
     const query=new URLSearchParams(pq.slice(pq.indexOf('?')+1));
     return gizProvider.submit(decodeURIComponent(lfModel[1]),{prompt:query.get('prompt')||'',ratio:query.get('ratio')||'16:9',image:query.get('imageUrl')||query.get('imageUrls')||undefined});
@@ -2283,6 +2311,10 @@ async function refImageBuffer(url) {
 
 // img2img with reference image(s) — anchors character identity
 async function submitImg2ImgTask(prompt, refUrls, imageModel = 'seedream-5', ratio = '16:9', outInfo = null) {
+  if (isFlamaImageModel(imageModel)) {
+    try { return LOGFARE_LOCAL_PREFIX + await generateFlamaImage(prompt, ratio, refUrls); }
+    catch (e) { e.terminal = true; if (outInfo) outInfo.error = e; logLine(`Flama image: ${e.message}`); return null; }
+  }
   if(isGiz(imageModel,'image')) {
     const references=[];
     for(const u of refUrls||[]) {
@@ -3561,6 +3593,7 @@ async function generateCharRefs(characters, imageModel = 'seedream-5', style = '
         logLine(`${c.id}: REF DONE (${label})`);
         return true;
       }
+      if (isFlamaImageModel(mdl)) throw Object.assign(new Error('Flama reference could not be saved. No render was resubmitted.'), { terminal: true });
       lastFailure = { code: 'REFERENCE_RENDER_FAILED', message: `${mdl} (${label}): ${url ? 'rendered image could not be downloaded' : (waitInfo.payload ? JSON.stringify(waitInfo.payload).slice(0, 400) : 'render task failed or timed out without an image')}`, submitted_prompt: p, model: mdl, retryable: true };
       logLine(`${c.id}: ref RENDER FAILED — ${lastFailure.message}`);
       return false;
@@ -3780,6 +3813,7 @@ async function generateImages(frames, imageModel, ratio, style, consistency = tr
         logLine(`frame ${f.frame}: IMAGE DONE (${label})`);
         return true;
       }
+      if (isFlamaImageModel(mdl)) throw Object.assign(new Error('Flama image could not be saved. No render was resubmitted.'), { terminal: true });
       attemptFailures.push(`[${label}] ${mdl}: ${url ? 'download of the rendered image failed' : 'render task produced no image'}`);
       logLine(`frame ${f.frame}: image RENDER FAILED (${label}) — repairing prompt and retrying`);
       return false;
@@ -4783,7 +4817,7 @@ function stillImageToVideo(imagePath, targetSec, outputPath) {
 // submit → wait → download path.
 function emergencyImageChain(preferred) {
   if(isGiz(preferred,'image'))return [preferred];
-  if (isAquaImageModel(preferred)) return [preferred]; // Preserve the explicitly selected provider.
+  if (isAquaImageModel(preferred) || isFlamaImageModel(preferred)) return [preferred]; // Preserve the explicitly selected provider.
   const chain = [preferred, 'flux-2-klein-9b', 'nano-banana-pro'].filter(Boolean);
   return chain.filter((m, i) => chain.indexOf(m) === i &&
     (IMAGE_MODELS.includes(m) || isModelscopeImageModel(m) || isLogfareImageModel(m) || isNovitaImageModel(m) || isAquaImageModel(m)));
@@ -5894,7 +5928,7 @@ const routeRequest = async (req, res) => {
       } catch (e) { return sendJson(res, 200, { hasAudio: false, matchesCurrent: false, withSpeech: 0, error: e.message }); }
     }
     if (p === '/api/health' || p === '/api/ping') return sendJson(res, 200, { ok: true, vercel: IS_VERCEL, path: p, url: rawUrl, hasKey: !!API_KEY, commit: (process.env.VERCEL_GIT_COMMIT_SHA || '').slice(0, 7) || 'local', deployedAt: process.env.VERCEL_DEPLOYMENT_ID ? 'vercel' : 'local', logfare: { key: !!LOGFARE_API_KEY, lastOkAt: logfareStatus.lastOkAt, lastModel: logfareStatus.lastModel, lastError: logfareStatus.lastError }, aqua: { key: !!AQUA_API_KEY, lastOkAt: aquaStatus.lastOkAt, lastModel: aquaStatus.lastModel, lastError: aquaStatus.lastError } });
-    if (p === '/api/models') return sendJson(res, 200, { chat: MODELS, image: IMAGE_MODELS.concat([MODELSCOPE_IMAGE_MODEL, ...XCLIS_IMAGE_MODELS.map(m => 'xclis:' + m), 'aqua:nanobanana-pro', 'aqua:agnes-image', 'aqua:qwen-image-3.0-pro', 'aqua:gpt-image-2.5-flare', 'aqua:gpt-image-2.5-sunburst'], LOGFARE_IMAGE_MODELS, NOVITA_IMAGE_MODELS.map(m => m.id),giz.models.filter(m=>m.kind==='image').map(m=>m.id)), video: VIDEO_MODELS, gizModels:giz.models, musicModels:giz.models.filter(m=>m.kind==='music').map(m=>({id:m.id,label:m.label})), voices: VOICES, languages: LANGUAGES, narrationModes: NARRATION_MODES, narrationEngines: NARRATION_ENGINES, narrationVoices: { fish: VOICES, mimo: VOICES, logfare: LOGFARE_VOICES, ...Object.fromEntries(giz.models.filter(m=>m.kind==='speech').map(m=>[m.id,(m.input.properties.voice?.enum||['female','male']).map(id=>({id,label:id}))])) }, styles: STYLE_KEYS.map(k => ({ key: k, label: STYLES[k].label })) });
+    if (p === '/api/models') return sendJson(res, 200, { chat: MODELS, image: IMAGE_MODELS.concat([MODELSCOPE_IMAGE_MODEL, FLAMA_IMAGE_MODEL, ...XCLIS_IMAGE_MODELS.map(m => 'xclis:' + m), 'aqua:nanobanana-pro', 'aqua:agnes-image', 'aqua:qwen-image-3.0-pro', 'aqua:gpt-image-2.5-flare', 'aqua:gpt-image-2.5-sunburst'], LOGFARE_IMAGE_MODELS, NOVITA_IMAGE_MODELS.map(m => m.id),giz.models.filter(m=>m.kind==='image').map(m=>m.id)), video: VIDEO_MODELS, gizModels:giz.models, musicModels:giz.models.filter(m=>m.kind==='music').map(m=>({id:m.id,label:m.label})), voices: VOICES, languages: LANGUAGES, narrationModes: NARRATION_MODES, narrationEngines: NARRATION_ENGINES, narrationVoices: { fish: VOICES, mimo: VOICES, logfare: LOGFARE_VOICES, ...Object.fromEntries(giz.models.filter(m=>m.kind==='speech').map(m=>[m.id,(m.input.properties.voice?.enum||['female','male']).map(id=>({id,label:id}))])) }, styles: STYLE_KEYS.map(k => ({ key: k, label: STYLES[k].label })) });
 
     // --- CREDITS ---
     if (p === '/api/credits' && req.method === 'GET') {
@@ -6301,12 +6335,13 @@ const routeRequest = async (req, res) => {
       reapStaleJob();
       if (job.phase !== 'idle') return sendJson(res, 409, { error: 'busy' });
       const body = await readBody(req).catch(() => ({}));
+      if (isFlamaImageModel(body.imageModel) && !getFlamaKey()) return sendJson(res, 503, { error: 'Set FLAMA_API_KEY (or AI_API_KEY) to use Nano Banana 2.1 via Flama.' });
       let { chars } = await storyDataFrom(body);
       if (!chars.length) return sendJson(res, 400, { error: 'no characters — generate storyboard first' });
       const requestedIds = Array.isArray(body.force) ? body.force.map(String) : null;
       const targets = requestedIds ? chars.filter(c => requestedIds.includes(c.id)) : chars;
       if (!targets.length) return sendJson(res, 400, { error: 'no matching characters' });
-      if (IS_VERCEL && (isAquaImageModel(body.imageModel) || isModelscopeImageModel(body.imageModel)) && targets.length > 1) {
+      if (IS_VERCEL && (isAquaImageModel(body.imageModel) || isModelscopeImageModel(body.imageModel) || isFlamaImageModel(body.imageModel)) && targets.length > 1) {
         return sendJson(res, 409, { code: 'STORYBOARD_CLIENT_UPDATE_REQUIRED',
           error: 'Refresh Storyboard with Ctrl+Shift+R to load the current image workflow, reselect your image model, then retry Character References. Your storyboard is retained.',
           max_images_per_request: 1, commit: (process.env.VERCEL_GIT_COMMIT_SHA || '').slice(0,7) });
@@ -6333,13 +6368,14 @@ const routeRequest = async (req, res) => {
       reapStaleJob();
       if (job.phase !== 'idle') return sendJson(res, 409, { error: 'busy' });
       const body = await readBody(req).catch(() => ({}));
+      if (isFlamaImageModel(body.imageModel) && !getFlamaKey()) return sendJson(res, 503, { error: 'Set FLAMA_API_KEY (or AI_API_KEY) to use Nano Banana 2.1 via Flama.' });
       let { frames } = await storyDataFrom(body);
       if (!frames.length) return sendJson(res, 400, { error: 'no frames — generate storyboard first' });
       if (Array.isArray(body.frames) && body.frames.length) {
         const wanted = new Set(body.frames.map(Number));
         frames = frames.filter(f => wanted.has(f.frame));
       }
-      if (IS_VERCEL && (isAquaImageModel(body.imageModel) || isModelscopeImageModel(body.imageModel)) && frames.length > 1) {
+      if (IS_VERCEL && (isAquaImageModel(body.imageModel) || isModelscopeImageModel(body.imageModel) || isFlamaImageModel(body.imageModel)) && frames.length > 1) {
         return sendJson(res, 409, { code: 'STORYBOARD_CLIENT_UPDATE_REQUIRED',
           error: 'Refresh Storyboard with Ctrl+Shift+R to load the current image workflow, reselect your image model, then retry Images. Your storyboard is retained.',
           max_images_per_request: 1, commit: (process.env.VERCEL_GIT_COMMIT_SHA || '').slice(0,7) });
@@ -7584,6 +7620,7 @@ RULES:
         const { prompt = '', refImageUrl = '', ratio = '9:16', model = 'seedream-5', trendName = '', tagline = '', slug = '', source = '' } = body || {};
       let aquaFailureNote = '';
         if (!prompt) return sendJson(res, 400, { error: 'prompt required' });
+        if (isFlamaImageModel(model) && !getFlamaKey()) return sendJson(res, 503, { error: 'Set FLAMA_API_KEY (or AI_API_KEY) to use Nano Banana 2.1 via Flama.' });
         if(isGiz(model,'image'))giz.shape(model,{prompt,ratio,references:[...new Set([refImageUrl,...(body.referenceImages||[])].filter(Boolean))]},body.giz?.[model]||{});
         // Credit gate: one first-frame image render.
         if (!(await requireCredits(req, res, CREDIT_COSTS.flashloopI2I, 'generate image'))) return;
@@ -7591,6 +7628,16 @@ RULES:
         if(isGiz(model,'image')) {
           const taskUrl=await gizProvider.submit(model,{prompt:trendPromptPrefix(source,slug,trendName,tagline)+prompt,ratio,references:[...new Set([refImageUrl,...(body.referenceImages||[])].filter(Boolean))]});
           return sendJson(res,202,{ok:true,pending:true,taskUrl,model});
+        }
+
+        if (isFlamaImageModel(model)) {
+          const refs = [...new Set([refImageUrl, ...(Array.isArray(body.referenceImages) ? body.referenceImages : [])].filter(Boolean))];
+          if (refs.length > 3) return sendJson(res, 400, { error: 'Select up to three Flama reference images.' });
+          const local = await generateFlamaImage(trendPromptPrefix(source, slug, trendName, tagline) + prompt, ratio, refs, req[STUDIO_WORKER]?.framesDir);
+          try {
+            const imageUrl = await uploadToImageHost(local, logLine);
+            return sendJson(res, 200, { ok: true, imageUrl, model, provider: 'flama', mode: refs.length ? 'i2i' : 't2i' });
+          } finally { await fsp.unlink(local).catch(() => {}); }
         }
 
         // Respect the selected image model: PaxSenix ids, "aqua:<id>", a Logfare
@@ -7831,7 +7878,7 @@ RULES:
 
         if (!taskUrl) return sendJson(res, 500, { error: (aquaFailureNote ? `Aqua image failed (${aquaFailureNote}) and PaxSenix fallback failed too. ` : '') + `Failed to submit i2i task with ${selectedModel} after 5 attempts` });
         return sendJson(res, 200, { ok: true, taskUrl, model: selectedModel, mode: 'i2i' });
-      } catch (e) { logLine('flashloop i2i: ' + e.message); return sendJson(res, 500, { error: e.message }); }
+      } catch (e) { logLine('flashloop i2i: ' + e.message); return sendJson(res, e.code === 'FLAMA_IMAGE_ERROR' ? e.statusCode : 500, { error: e.message }); }
     }
 
     // ---- Flashloop / SJinn "Make Video" — one scene per request, seamlessly

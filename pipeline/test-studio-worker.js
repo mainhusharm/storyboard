@@ -4,6 +4,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs/promises');const path=require('node:path');const os=require('node:os');const http=require('node:http');const {execFileSync}=require('node:child_process');
 const {test,before,after}=require('node:test');
 const {VIDEO_MODEL:flamaModel}=require('../web/flama-video');
+const {IMAGE_MODEL:flamaImageModel}=require('../web/flama-image');
 const flamaEndpoint='https://ai.tryflama.com/v1/interactions';
 let flamaSubmits=0;const flamaPolls=new Map();
 let root,handler,server,base,alice,bob,video,jobId;const messages=[],external=[],hosted=new Map();const nativeFetch=global.fetch;
@@ -23,6 +24,13 @@ before(async()=>{
    const u=String(url);external.push({url:u,method:options.method,body:typeof options.body==='string'?options.body:undefined});
    if(u===flamaEndpoint){
     assert.equal(options.method,'POST');assert.equal(options.headers.Authorization,'Bearer offline-flama-key');
+    const input=JSON.parse(options.body);
+    if(input.model==='gemini-nano-banana-2.1'){
+     const prompt=typeof input.input==='string'?input.input:input.input.at(-1).text;
+     if(prompt.includes('reject-flama'))return new Response(null,{status:503});
+     if(prompt.includes('hosted-result'))return Response.json({status:'completed',image_url:'https://fixture.test/image.png'});
+     return Response.json({status:'completed',steps:[{type:'model_output',content:[{type:'image',mime_type:'image/png',data:png.toString('base64')}]}]});
+    }
     const id='v1_'+(++flamaSubmits);
     return Response.json({status:'in_progress',id},{status:202});
    }
@@ -98,6 +106,39 @@ test('Flama renders through saved Storyboard, Flashloop and SJinn jobs without r
   assert.deepEqual(sent.input[0],{type:'image',mime_type:'image/png',data:png.toString('base64')});
   assert.match(sent.input[1].text,/starting frame.*Paper boat/s);
  }
+});
+
+test('Flama Nano Banana 2.1 renders Storyboard portraits and anchored scenes plus Flashloop and SJinn images',async()=>{
+ const models=await(await request('/api/models')).json();assert.ok(models.image.includes(flamaImageModel));
+ const studio=handler.__internal.studioJobs;
+ const board={kind:'storyboard',imageModel:flamaImageModel,style:'cinematic',characters:[{id:'Pup',reference_prompt:'A puppy portrait'}],framesData:[{frame:1,duration_sec:3,image_prompt:'A puppy in a studio',characters_present:['Pup']}]};
+ const offset=external.length;
+ async function finish(input){
+  const job=await studio.start(alice.user,input);
+  let steps=0;while(messages.length){await handler.processStudioJob(messages.shift().m);assert.ok(++steps<8);}
+  return studio.get(alice.user,job.id);
+ }
+ const portrait=await finish({...board,mode:'references',requestKey:'flama-nano-portrait'});
+ assert.equal(portrait.status,'completed',JSON.stringify(portrait));
+ const ref=portrait.board.characters[0];assert.match(ref.reference_image_url,/^https:\/\/fixture.test\/hosted\//);
+ const shot=await finish({...board,mode:'images',ratio:'9:16',characters:[ref],requestKey:'flama-nano-storyboard'});
+ assert.equal(shot.status,'completed',JSON.stringify(shot));
+ assert.match(shot.board.frames[0].generated_image_url,/^https:\/\/fixture.test\/hosted\//);
+ for(const source of ['flashloop','sjinn']){
+  const image=await finish({kind:'image',source,imageModel:flamaImageModel,ratio:'1:1',scenes:[{imagePrompt:'A paper boat hosted-result'}],requestKey:'flama-nano-'+source});
+  assert.equal(image.status,'completed',JSON.stringify(image));assert.match(image.result.imageUrl,/^https:\/\/fixture.test\/hosted\//);
+ }
+ const failure=await finish({...board,mode:'images',framesData:[{...board.framesData[0],image_prompt:'reject-flama'}],requestKey:'flama-nano-failure'});
+ assert.equal(failure.status,'failed');assert.match(failure.error,/Flama image request failed \(HTTP 503\)/);
+ const calls=external.slice(offset);
+ assert.ok(!calls.some(call=>call.url.includes('/ai-image/')||call.url.includes('/ai-img2img/')));
+ const sent=calls.filter(call=>call.url===flamaEndpoint).map(call=>JSON.parse(call.body));
+ assert.equal(sent.length,5,'one submit per image, including the failed attempt');
+ assert.ok(sent.every(body=>body.model==='gemini-nano-banana-2.1'));
+ assert.deepEqual(sent[0].response_format,{type:'image',aspect_ratio:'1:1'});assert.equal(typeof sent[0].input,'string');
+ assert.deepEqual(sent[1].response_format,{type:'image',aspect_ratio:'9:16'});
+ assert.deepEqual(sent[1].input[0],{type:'image',mime_type:'image/png',data:png.toString('base64')});
+ assert.match(sent[1].input[1].text,/same faces/i);
 });
 
 test('Storyboard cloud film survives browser disconnect, locks animatic medium and prepares clips in separate steps',async()=>{

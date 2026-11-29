@@ -69,7 +69,7 @@ async function execute(j,op,run){
 function apply(j,op,r){
   if(op.kind==='phase-complete'){j.status='completed';j.result={phase:j.input.mode,voiceUrls:Object.fromEntries(j.scenes.map((s,i)=>[j.board.frames[i].frame,s.voice]).filter(([,v])=>v))};return;}
  const s=j.scenes[op.i],f=j.board.frames[op.i];
-  if(r.ok===false||r.error)throw Error(r.error||'Storyboard step failed.');
+  if(r.ok===false||r.error)throw Error(r.error||r.errors?.map(e=>e.message).filter(Boolean).join('; ')||'Storyboard step failed.');
   if(op.kind.startsWith('reference')&&giz.meta(j.input.imageModel)?.kind==='image'){
     const c=j.board.characters[op.i];if(r.pending){c.gizTask=r.task;return;}if(!r.imageUrl)throw Error('Giz reference has no media URL.');c.reference_image_url=r.imageUrl;c.reference_style=j.input.style;delete c.gizTask;return;
   }
