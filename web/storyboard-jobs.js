@@ -2,6 +2,7 @@
 // A Storyboard film advances one checkpoint per private queue delivery.
 const copy=v=>JSON.parse(JSON.stringify(v));
 const giz=require('./giz');
+const flama=require('./flama-video');
 const bad=m=>Object.assign(Error(m),{statusCode:400});
 const text=(v,n)=>String(v||'').slice(0,n);
 const url=v=>{const s=text(v,5000);if(s&&!/^https:\/\//i.test(s))throw bad('Saved cloud assets need public HTTPS URLs.');return s;};
@@ -14,22 +15,23 @@ function validate(body){
  for(const c of characters){if(!/^[\p{L}\p{N} _-]{1,100}$/u.test(String(c.id||'')))throw bad('Invalid character ID.');c.reference_image_url=url(c.reference_image_url);delete c.gizTask;}
  const script=text(body.script,60000);if(!frames.length&&script.trim().length<10)throw bad('Paste a story script first.');
  if(body.style&&!styles.includes(body.style))throw bad('Select a supported visual style.');
-  const videoModel=text(body.videoModel,100)||'omni-flash';if(!['grok-video','veo-3.1','omni-flash','wan3.0-video-prime','wan3.0-video-standard','wan3.0-video','wan2.7-t2v','wan2.1-t2v-turbo','wan2.1-t2v-plus','wan2.7-i2v','wan2.1-i2v-turbo','wan2.1-i2v-plus'].includes(videoModel)&&giz.meta(videoModel)?.kind!=='video')throw bad('Unsupported video model.');
+   const videoModel=text(body.videoModel,100)||'omni-flash',isFlama=videoModel===flama.VIDEO_MODEL;if(!isFlama&&!['grok-video','veo-3.1','omni-flash','wan3.0-video-prime','wan3.0-video-standard','wan3.0-video','wan2.7-t2v','wan2.1-t2v-turbo','wan2.1-t2v-plus','wan2.7-i2v','wan2.1-i2v-turbo','wan2.1-i2v-plus'].includes(videoModel)&&giz.meta(videoModel)?.kind!=='video')throw bad('Unsupported video model.');
   if(body.musicModel&&giz.meta(body.musicModel)?.kind!=='music')throw bad('Unsupported music model.');
   if(String(body.imageModel||'').startsWith('giz:')&&giz.meta(body.imageModel)?.kind!=='image')throw bad('Unsupported Giz image model.');
   if(String(body.narrationEngine||'').startsWith('giz:')&&giz.meta(body.narrationEngine)?.kind!=='speech')throw bad('Unsupported Giz narration model.');
   const gizOptions=giz.options(body.giz||{});if(body.musicModel&&!body.musicUrl)giz.shape(body.musicModel,{},gizOptions[body.musicModel]);
   const mode=['combine','references','images','narration','videos'].includes(body.mode)?body.mode:'full';if(mode==='combine'&&(!frames.length||frames.some(f=>!f.clip_url)))throw bad('Finish rendering every scene first. Combine needs all saved clip URLs.');
   if(!['full','combine'].includes(mode)&&!frames.length)throw bad('Generate a storyboard before running an individual phase.');
-  const targets=Array.isArray(body.frames)?body.frames.map(Number):frames.map(f=>f.frame);
+   const targets=Array.isArray(body.frames)?body.frames.map(Number):frames.map(f=>f.frame);
+   if(isFlama&&['full','videos'].includes(mode))for(const f of frames)if((mode==='full'&&!f.clip_url)||(mode==='videos'&&targets.includes(f.frame)))f.duration_sec=flama.durationFor(f.duration_sec);
   const onlyCharacters=Array.isArray(body.onlyCharacters)?body.onlyCharacters.map(String):characters.map(c=>c.id);
   if(mode==='references')for(const c of characters)if(onlyCharacters.includes(c.id)){c.reference_image_url='';delete c.gizTask;}
   if(mode==='images')for(const f of frames)if(targets.includes(f.frame)){f.generated_image_url='';f.clip_url='';}
   if(mode==='videos')for(const f of frames)if(targets.includes(f.frame))f.clip_url='';
   const voiceUrls={};for(const f of frames)if(body.voiceUrls?.[f.frame])voiceUrls[f.frame]=url(body.voiceUrls[f.frame]);
  return {kind:'storyboard',source:'storyboard',mode,script,model:text(body.model||body.chatModel,100)||'gemini-2.5-pro',title:text(body.title||script.split('\n').find(s=>s.trim()),160).replace(/^#+\s*/,'' )||'Storyboard film',
-  style:body.style||'cinematic',videoModel,imageModel:text(body.imageModel,100)||'nano-banana-pro',duration:Math.max(10,Math.min(600,Number(body.duration)||120)),clipDuration:Math.max(1,Math.min(30,Number(body.clipDuration)||6)),
-  ratio:['16:9','9:16','1:1','4:3','3:4'].includes(body.ratio)?body.ratio:'16:9',resolution:body.resolution==='1080P'?'1080P':'720P',look:text(body.look,6000),voice:text(body.voice,100)||'female',language:text(body.language,20)||'en',
+   style:body.style||'cinematic',videoModel,imageModel:text(body.imageModel,100)||'nano-banana-pro',duration:Math.max(10,Math.min(600,Number(body.duration)||120)),clipDuration:isFlama?flama.durationFor(body.clipDuration):Math.max(1,Math.min(30,Number(body.clipDuration)||6)),
+   ratio:isFlama?flama.ratioFor(body.ratio):['16:9','9:16','1:1','4:3','3:4'].includes(body.ratio)?body.ratio:'16:9',resolution:body.resolution==='1080P'||(isFlama&&!body.resolution)?'1080P':'720P',look:text(body.look,6000),voice:text(body.voice,100)||'female',language:text(body.language,20)||'en',
   narrationMode:body.narrationMode==='prompt'?'prompt':'tts',narrationEngine:text(body.narrationEngine,40)||'fish',narrVolume:body.narrVolume,origVolume:body.origVolume,narrationUrl:body.narrationMode==='prompt'?'':url(body.narrationUrl),consistency:body.consistency!==false,chained:body.chainContinuity!==false,
    targets,onlyCharacters,voiceUrls,giz:gizOptions,musicModel:body.musicModel||'',musicUrl:url(body.musicUrl),musicVolume:Math.max(0,Math.min(1,Number(body.musicVolume??0.15))),modelscope:body.modelscope&&typeof body.modelscope==='object'?copy(body.modelscope):undefined,characters,framesData:frames,scenes:frames.map(f=>({imageUrl:f.generated_image_url}))};
 }

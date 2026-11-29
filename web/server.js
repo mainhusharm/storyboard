@@ -10,6 +10,8 @@ const { URL } = require('url');
 const { createVault } = require('./vault');
 const { MODEL: MODELSCOPE_IMAGE_MODEL, createModelscopeProvider } = require('./modelscope');
 const giz = require('./giz');
+const flama = require('./flama-video');
+const flamaVideo = flama.createFlamaVideo({ getKey: () => (process.env.FLAMA_API_KEY || process.env.AI_API_KEY || '').trim(), timeout: studioTimeout });
 const isGiz = (model,kind) => giz.meta(model)?.kind === kind;
 const gizProvider = giz.createGizProvider({ getKey: () => GIZ_API_KEY, log: message => logLine(message) });
 const { Readable } = require('node:stream');
@@ -1368,6 +1370,7 @@ const NOVITA_IMAGE_MODELS = [
   { id: 'novita:wanx2.1-t2i-plus', label: 'WanX 2.1 T2I Plus — Novita' }
 ];
 VIDEO_MODELS.push(...NOVITA_VIDEO_MODELS);
+VIDEO_MODELS.push({ id: flama.VIDEO_MODEL, label: 'Gemini Omni 1.2 Flash — Flama' });
 const DEFAULT_VIDEO_MODEL = 'grok-video';
 // Video model selection is STANDALONE: the chosen model runs alone with no hidden
 // fallback chain. Selecting "Omni Flash" renders only with omni-flash; selecting
@@ -1425,6 +1428,7 @@ const VIDEO_RATIOS = {
   'veo-3.1': ['16:9', '9:16']
 };
 for (const m of NOVITA_VIDEO_MODELS) VIDEO_RATIOS[m.id] = ['1:1', '16:9', '9:16', '4:3', '3:4'];
+VIDEO_RATIOS[flama.VIDEO_MODEL] = flama.RATIOS;
 function normalizeVideoRatio(ratio, model, logFn = logLine) {
   const r = String(ratio || '16:9');
   const supported = VIDEO_RATIOS[model] || VIDEO_RATIOS['veo-3.1'];
@@ -6010,7 +6014,9 @@ const routeRequest = async (req, res) => {
     if (p === '/api/studio-jobs' || p.startsWith('/api/studio-jobs/')) {
       try {
         if (p === '/api/studio-jobs' && req.method === 'POST') {
-          const result = await studioJobs.start(req.user, await readBody(req));
+          const body = await readBody(req);
+          if ((body?.kind === 'storyboard' && body.videoModel === flama.VIDEO_MODEL && !['combine','references','images','narration'].includes(body.mode)) || (body?.model === flama.VIDEO_MODEL && !['storyboard','prompt','image'].includes(body.kind))) flamaVideo.requireKey();
+          const result = await studioJobs.start(req.user, body);
           return sendJson(res,202,{ok:true,job:result});
         }
         if (p === '/api/studio-jobs' && req.method === 'GET') return sendJson(res,200,{ok:true,jobs:await studioJobs.list(req.user,u.searchParams.get('source'))});
@@ -6110,6 +6116,7 @@ const routeRequest = async (req, res) => {
 
     if (p === '/api/run-all' && req.method === 'POST') {
       const body = await readBody(req);
+      if (body.videoModel === flama.VIDEO_MODEL) return sendJson(res, 409, { error: 'Submit Flama videos through the saved studio job queue.' });
         // POLL requests must NEVER be rejected as busy. Polling is how the client
         // WAITS for a job, and the poll branch below has its own state machine
         // (pending / result / timeout). Applying the submit-time busy guard here
@@ -6360,6 +6367,7 @@ const routeRequest = async (req, res) => {
     if (p === '/api/videos' && req.method === 'POST') {
       reapStaleJob();
       const body = await readBody(req).catch(() => ({}));
+      if (body.videoModel === flama.VIDEO_MODEL) return sendJson(res, 409, { error: 'Submit Flama videos through the saved studio job queue.' });
       // POLL requests must NEVER be rejected as busy: on Vercel each poll is a
       // fresh invocation finishing a Novita task submitted earlier (two-phase
       // render below), and the submit-time busy guard would kill healthy renders.
@@ -7843,6 +7851,7 @@ RULES:
     if (p === '/api/flashloop/generate-video' && req.method === 'POST') {
       const body = await readBody(req).catch(() => ({}));
       const worker = req[STUDIO_WORKER];
+      if(!worker&&(body.model===flama.VIDEO_MODEL||String(body.pollTask||'').startsWith(flama.TASK_PREFIX)))return sendJson(res,409,{error:'Submit and observe Flama videos through the saved studio job queue.'});
       if((String(body.model||'').startsWith('giz:')||String(body.pollTask||'').startsWith(giz.PREFIX))&&!worker)return sendJson(res,409,{error:'Submit and observe Giz videos through the saved studio job queue.'});
       const flashVideoDir = worker ? worker.videoDir : path.join(ROOT,'video');
       const flashFramesDir = worker ? worker.framesDir : path.join(ROOT,'frames');
@@ -7853,7 +7862,7 @@ RULES:
       // A POLL request only carries the task id (the prompt went with the submit),
       // so the prompt check only applies when submitting a new render.
       if (!pollTaskId && !prompt) return sendJson(res, 400, { error: 'prompt required' });
-      const MODEL = isGiz(bodyModel,'video') || isNovitaVideoModel(bodyModel) || (worker?.source==='storyboard'&&['grok-video','veo-3.1','omni-flash'].includes(bodyModel)) ? bodyModel : 'omni-flash';
+      const MODEL = bodyModel === flama.VIDEO_MODEL || isGiz(bodyModel,'video') || isNovitaVideoModel(bodyModel) || (worker?.source==='storyboard'&&['grok-video','veo-3.1','omni-flash'].includes(bodyModel)) ? bodyModel : 'omni-flash';
       const isNov = isNovitaVideoModel(MODEL);
       const novDur = isNov ? novitaDurationFor(MODEL, Number(bodyDuration) || 8) : 0;
       const out = path.join(flashVideoDir, `flash_scene_${String(sceneN).padStart(2, '0')}.mp4`);
@@ -7867,7 +7876,27 @@ RULES:
           fs.mkdirSync(flashFramesDir, { recursive: true });
 
           // ---- phase 2: finish a job submitted earlier ----
-          if (pollTaskId) {
+           if (MODEL === flama.VIDEO_MODEL) {
+             let result;
+             if (pollTaskId) result = await flamaVideo.poll(pollTaskId);
+             else {
+               const anchor = String(chainAnchor || imageUrl).trim();
+               let image;
+               if (anchor) {
+                 const bytes = /^https:\/\//i.test(anchor) && await refImageBuffer(anchor);
+                 const mime = bytes && (bytes[0] === 0xff && bytes[1] === 0xd8 ? 'image/jpeg'
+                   : bytes.toString('hex', 0, 8) === '89504e470d0a1a0a' ? 'image/png'
+                   : bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP' ? 'image/webp' : '');
+                 if (!mime || bytes.length > 8 * 1024 * 1024) throw new Error('Flama could not read the starting image. Use a hosted PNG, JPEG or WebP under 8 MB.');
+                 image = { type: 'image', data: bytes.toString('base64'), mime_type: mime };
+               }
+               result = await flamaVideo.submit({ prompt, ratio, resolution, duration: bodyDuration, image });
+             }
+             if (result.failed) return sendJson(res, 502, { error: result.error });
+             if (result.pending) return sendJson(res, 202, { ok: true, ...result, model: MODEL, scene: sceneN });
+             if (result.bytes) await fsp.writeFile(out, result.bytes);
+             else if (!(await download(result.url, out))) return sendJson(res, 502, { error: 'Flama clip download failed. No render was resubmitted.' });
+           } else if (pollTaskId) {
             logLine(`flashloop video scene ${sceneN}: polling novita job for ${MODEL}…`);
             let url;
             if (worker) {

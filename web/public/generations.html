@@ -161,7 +161,7 @@ async function waitForLocalJob(R,IO){
   throw new Error('local storyboard generation did not finish in time');
 }
 async function executeRun(R, IO=DEFAULT_IO){
-  if((IS_VERCEL_CLIENT||Object.keys(R.opts.giz||{}).length||R.opts.musicModel)&&IO===DEFAULT_IO)return executeCloudRun(R);
+  if((IS_VERCEL_CLIENT||Object.keys(R.opts.giz||{}).length||R.opts.musicModel||R.opts.videoModel==='flama:gemini-omni-1.2-flash')&&IO===DEFAULT_IO)return executeCloudRun(R);
   const O=R.opts;
   const req=(path,body,opts)=>IO.call(path,body,R,opts);
   try{
@@ -392,13 +392,14 @@ $('btnBatch').onclick=()=>{
     const IMG_LABELS={'aqua:nanobanana-pro':'Nano Banana Pro — AquaDevs','aqua:agnes-image':'Agnes Image — AquaDevs','aqua:gpt-image-2.5-flare':'GPT Image 2.5 Flare — AquaDevs','aqua:gpt-image-2.5-sunburst':'GPT Image 2.5 Sunburst — AquaDevs','giz:gpt-image-2-5-flare':'GPT Image 2.5 Flare — Giz','giz:gpt-image-2-5-sunburst':'GPT Image 2.5 Sunburst — Giz','giz:krea-2':'KREA 2 — Giz','giz:flux3-klein':'Flux 3 Klein — Giz','giz:z-image-turbo':'Z Image Turbo — Giz','giz:gpt-image':'GPT Image — Giz','giz:gpt-image-2-lite':'GPT Image 2.5 Lite — Giz',
       'xclis:gpt-image-2.5-sunburst-az':'GPT Image 2.5 Sunburst AZ — xclis','xclis:gpt-image-2.5-sunburst':'GPT Image 2.5 Sunburst — xclis','xclis:gpt-image-2.5-flare-az':'GPT Image 2.5 Flare AZ — xclis','xclis:gpt-image-2.5-flare':'GPT Image 2.5 Flare — xclis'};
     $('imageModel').innerHTML=(m.image||[]).map(x=>`<option value="${esc(x)}">${esc(IMG_LABELS[x]||x)}</option>`).join('');
-    $('videoModel').innerHTML=(m.video||[]).map(x=>`<option value="${esc(x.id||x)}">${esc(x.label||x)}</option>`).join('');
+  $('videoModel').innerHTML=(m.video||[]).map(x=>`<option value="${esc(x.id||x)}">${esc(x.label||x)}</option>`).join('');
+    $('videoModel').addEventListener('change',()=>{if($('videoModel').value==='flama:gemini-omni-1.2-flash')$('clipDuration').value='15';});
     $('narrationMode').innerHTML=(m.narrationModes||[]).map(x=>`<option value="${esc(x.id||x)}">${esc(x.label||x)}</option>`).join('');
     $('voice').innerHTML=(m.voices||[]).map(x=>`<option value="${esc(x.id||x)}">${esc(x.label||x)}</option>`).join('');
     $('language').innerHTML=(m.languages||[]).map(x=>`<option value="${esc(x.id||x)}">${esc(x.label||x)}</option>`).join('');
     $('style').innerHTML=(m.styles||[]).map(x=>`<option value="${esc(x.key)}">${esc(x.label)}</option>`).join('');
   }catch(e){}
-  for(const [id,value] of Object.entries(parallelDraft?.settings||{})){const el=$(id);if(!el)continue;if(el.type==='checkbox')el.checked=!!value;else if(Array.from(el.options||[]).some(o=>o.value===String(value)))el.value=value;}
+  for(const [id,value] of Object.entries(parallelDraft?.settings||{})){const el=$(id);if(!el)continue;if(el.type==='checkbox')el.checked=!!value;else if(id==='clipDuration'||Array.from(el.options||[]).some(o=>o.value===String(value)))el.value=value;}
   // A page reload can't keep async loops alive — mark still-"running" runs as
   // interrupted so the user can Resume them from their saved progress.
   let changed=false;

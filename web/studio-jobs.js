@@ -5,6 +5,7 @@ const crypto = require('node:crypto');
 const TERMINAL = new Set(['completed', 'failed', 'cancelled']);
 const storyboardFlow=require('./storyboard-jobs');
 const giz=require('./giz');
+const flama=require('./flama-video');
 const TTL = 7 * 86400000;
 const fail = (message, statusCode = 400) => Object.assign(new Error(message), { statusCode });
 const copy = value => JSON.parse(JSON.stringify(value));
@@ -109,7 +110,8 @@ function validateInput(body) {
   const scenes = body.scenes.map(s => ({ imagePrompt: text(s.imagePrompt, 24000), videoPrompt: text(s.videoPrompt, 24000), imageUrl: media(s.imageUrl) }));
   if (scenes.some(s => (kind==='film' && !s.videoPrompt.trim()) || (!s.imageUrl && !s.imagePrompt.trim()))) throw fail('Each scene needs a video prompt and an image or image prompt.');
   const model = text(body.model, 100);
-  if (kind==='film' && !['omni-flash','wan3.0-video-prime','wan3.0-video','wan2.7-t2v','wan2.1-t2v-turbo','wan2.1-t2v-plus','wan2.7-i2v','wan2.1-i2v-turbo','wan2.1-i2v-plus'].includes(model)&&giz.meta(model)?.kind!=='video') throw fail('Unsupported video model.');
+  const isFlama = kind==='film' && model===flama.VIDEO_MODEL;
+  if (kind==='film' && !isFlama && !['omni-flash','wan3.0-video-prime','wan3.0-video','wan2.7-t2v','wan2.1-t2v-turbo','wan2.1-t2v-plus','wan2.7-i2v','wan2.1-i2v-turbo','wan2.1-i2v-plus'].includes(model)&&giz.meta(model)?.kind!=='video') throw fail('Unsupported video model.');
   if(body.musicModel&&giz.meta(body.musicModel)?.kind!=='music')throw fail('Unsupported music model.');
   if(body.narrationEngine&&giz.meta(body.narrationEngine)?.kind!=='speech')throw fail('Studio spoken narration needs a supported Giz speech model.');
   const gizOptions=giz.options(body.giz||{});
@@ -123,8 +125,8 @@ function validateInput(body) {
   }
   return { story, kind, scenes, source: body.source === 'sjinn' ? 'sjinn' : 'flashloop', title: text(body.title,160) || 'Finished film', model,
     giz:gizOptions,musicModel:body.musicModel||'',musicUrl:media(body.musicUrl),musicVolume:Math.max(0,Math.min(1,Number(body.musicVolume??0.15))),narrationEngine:body.narrationEngine||'',
-    imageModel: text(body.imageModel,100) || 'seedream-5', ratio: ['9:16','16:9','1:1','4:3','3:4'].includes(body.ratio) ? body.ratio : '9:16',
-    resolution: body.resolution === '1080P' ? '1080P' : '720P', duration: Math.max(1,Math.min(30,Number(body.duration)||8)), chained: body.chained !== false,
+    imageModel: text(body.imageModel,100) || 'seedream-5', ratio: isFlama ? flama.ratioFor(body.ratio || '9:16') : ['9:16','16:9','1:1','4:3','3:4'].includes(body.ratio) ? body.ratio : '9:16',
+    resolution: body.resolution === '1080P' || (isFlama && !body.resolution) ? '1080P' : '720P', duration: isFlama ? flama.durationFor(body.duration) : Math.max(1,Math.min(30,Number(body.duration)||8)), chained: body.chained !== false,
     refImageUrl: media(body.refImageUrl), referenceImages: (Array.isArray(body.referenceImages) ? body.referenceImages : []).slice(0,10).map(media),
     modelscope: body.modelscope && typeof body.modelscope === 'object' ? copy(body.modelscope) : undefined,
     trendName: text(body.trendName,160), tagline: text(body.tagline,1000), slug:text(body.slug,200), sceneIndex:Math.max(0,Number(body.sceneIndex)||0) };
@@ -134,7 +136,7 @@ function publicJob(j) {
   return { id:j.id, kind:j.input.kind||'film', source:j.input.source, title:j.input.title, status:j.status, createdAt:j.createdAt, updatedAt:j.updatedAt,
     sceneCount:j.scenes.length, completedScenes:j.scenes.filter(s => j.input.kind==='prompt'?s.draft:j.input.kind==='image'?s.image:s.clip).length, message:j.message, error:j.error,
     scenes:j.scenes.map((s,i) => ({ scene:i+1, imageUrl:s.image, clip_url:s.clip, chain_image_url:s.chain, status:s.stage })),
-    options:{giz:j.input.giz,musicModel:j.input.musicModel,musicVolume:j.input.musicVolume,narrationEngine:j.input.narrationEngine,model:j.input.model,imageModel:j.input.imageModel},result:j.result, script:j.input.kind==='film'?{scenes:j.input.scenes,title:j.input.title,sceneLength:j.input.duration}:j.input.kind==='image'?j.input.story:undefined, logs:j.logs, background:true };
+    options:{giz:j.input.giz,musicModel:j.input.musicModel,musicVolume:j.input.musicVolume,narrationEngine:j.input.narrationEngine,model:j.input.model,imageModel:j.input.imageModel,...(j.input.model===flama.VIDEO_MODEL?{ratio:j.input.ratio,resolution:j.input.resolution}:{})},result:j.result, script:j.input.kind==='film'?{scenes:j.input.scenes,title:j.input.title,sceneLength:j.input.duration}:j.input.kind==='image'?j.input.story:undefined, logs:j.logs, background:true };
 }
 function createStudioJobs({ store, publish, execute, pollImage, now = Date.now, leaseMs = 330000 }) {
   const note = (j, message) => { j.message = message; j.logs.push(message); j.logs = j.logs.slice(-120); };

@@ -315,6 +315,9 @@ A different story…" style="width:100%;min-height:150px"></textarea><button id=
             <optgroup label="Omni Flash (PaxSenix)">
               <option value="omni-flash" selected>Omni Flash — 8s clips</option>
             </optgroup>
+            <optgroup label="Flama">
+              <option value="flama:gemini-omni-1.2-flash">Gemini Omni 1.2 Flash — up to 15s</option>
+            </optgroup>
             <optgroup label="Wan 3.0 — Novita · up to 30s · image-anchored">
               <option value="wan3.0-video-prime">Wan 3.0 Prime</option>
               <option value="wan3.0-video">Wan 3.0</option>
@@ -362,16 +365,16 @@ A different story…" style="width:100%;min-height:150px"></textarea><button id=
             <option value="25">25s</option>
             <option value="30">30s</option>
           </select>
-          <div class="hint">Wan 3.0 allows 1-30s in these steps; Wan 2.x caps at 15s; Omni Flash is fixed 8s (the picker snaps it).</div>
+          <div class="hint">Flama supports 3–15s at 16:9 or 9:16. Wan 3.0 goes up to 30s; PaxSenix Omni Flash is fixed at 8s.</div>
         </div>
       </div>
       <div class="field" style="max-width:260px;margin:0 0 12px">
-        <label for="mvResolution">④ Wan Resolution</label>
+        <label for="mvResolution">④ Video Resolution</label>
         <select id="mvResolution">
           <option value="720P">720P — faster</option>
           <option value="1080P" selected>1080P — higher detail</option>
         </select>
-        <div class="hint">Used by Novita Wan engines. Omni Flash keeps its provider resolution.</div>
+        <div class="hint">Used by Novita Wan and Flama. PaxSenix Omni Flash keeps its provider resolution.</div>
       </div>
       <div id="mvSummary" style="font-size:12px;color:var(--teal);margin:0 0 12px;padding:8px 10px;background:var(--panel2);border:1px solid var(--line2);border-radius:8px"></div>
       <div style="display:flex;align-items:center;gap:8px;margin:0 0 12px;font-size:12px;color:var(--dim);cursor:pointer">
@@ -751,6 +754,7 @@ let sceneImages = {}; // scene index -> public first-frame image URL (session ca
 // auto-pick a duration the engine can actually render (wan3.0 does 30s clips,
 // wan2.x caps at 15s, omni-flash is fixed 8s).
 const WAN3_MAX = 30;
+function isFlamaVideo(){return $('mvModel').value==='flama:gemini-omni-1.2-flash';}
 function mvDuration(){
   // ③ Duration is the source of truth; #sceneLength is the hidden mirror the
   // scene planner reads, so prompts and renders always use the same length.
@@ -763,9 +767,14 @@ function syncMvDuration(){
   if(!d)return;
   const n=Number(d.value)||8;
   if(v==='omni-flash') d.value='8';
+  else if(isFlamaVideo()) d.value=String(Math.max(3,Math.min(15,n)));
   else if(v.startsWith('wan3.0')&&![1,2,3,4,5,10,15,20,25,30].includes(n)) d.value='30';
   else if(!v.startsWith('wan3.0')&&!v.startsWith('giz:')&&n>15) d.value='15';
   $('sceneLength').value=d.value;
+}
+function syncFlamaRatio(){
+  const ratio=$('ratio');
+  if(isFlamaVideo()&&!['16:9','9:16'].includes(ratio.value))ratio.value=ratio.value==='3:4'?'9:16':'16:9';
 }
 function syncMvEngine(){
   const sel=$('mvModel');
@@ -773,6 +782,7 @@ function syncMvEngine(){
   const v=sel.value;
   $('btnMakeVideo').textContent='🎬 Make Video ('+((sel.options[sel.selectedIndex]?.text||v).split('—')[0].trim()||'Select a model')+')';
   syncMvDuration();
+  syncFlamaRatio();
   const s=$('mvSummary'); if(s) s.textContent=mvSummaryText();
 }
 document.getElementById('mvModel').addEventListener('change',syncMvEngine);
@@ -781,7 +791,8 @@ document.getElementById('mvDuration').addEventListener('change',()=>{
   if (typeof syncSceneLength === 'function') syncSceneLength();   // refresh scene-count preview
   const s=$('mvSummary'); if(s) s.textContent=mvSummaryText();
 });
-document.getElementById('ratio').addEventListener('change',()=>{ $('mvSummary')&&($('mvSummary').textContent=mvSummaryText()); });
+document.getElementById('ratio').addEventListener('change',()=>{ syncFlamaRatio(); $('mvSummary')&&($('mvSummary').textContent=mvSummaryText()); });
+document.getElementById('mvResolution').addEventListener('change',()=>{ $('mvSummary').textContent=mvSummaryText(); });
 // One-line readout of exactly what every scene will be rendered as.
 function mvSummaryText(){
   const sel=$('mvModel');
@@ -791,10 +802,11 @@ function mvSummaryText(){
   const want=mvDuration();
   let dur=want;
   if(v==='omni-flash') dur=8;
+  else if(isFlamaVideo()) dur=Math.max(3,Math.min(15,want));
   else if(v.startsWith('wan3.0')) dur=[1,2,3,4,5,10,15,20,25,30].reduce((b,a)=>Math.abs(a-want)<Math.abs(b-want)?a:b,5);
   else if(!v.startsWith('giz:')) dur=Math.max(1,Math.min(15,want));
   const r=$('ratio').value;
-  const px={ '16:9':'1280×720','9:16':'720×1280','1:1':'1024×1024','4:3':'1024×768','3:4':'768×1024' }[r]||r;
+  const px=isFlamaVideo() ? $('mvResolution').value.toLowerCase() : ({ '16:9':'1280×720','9:16':'720×1280','1:1':'1024×1024','4:3':'1024×768','3:4':'768×1024' }[r]||r);
   const n=scenes.length||0;
   const tot=Math.round(n*dur/60*10)/10;
   return `${n} scene${n===1?'':'s'} · ${model} · ${dur}s per scene · ${r} (${px}) · ≈${tot} min final film`;
@@ -818,6 +830,11 @@ async function studioApi(url, options={}) {
   return j;
 }
 function displayStudioJob(j) {
+  if($('scriptContainer').dataset.gizJob!==j.id&&j.options?.model==='flama:gemini-omni-1.2-flash'){
+    if(j.options.ratio)$('ratio').value=j.options.ratio;
+    if(j.options.resolution)$('mvResolution').value=j.options.resolution;
+    if(Array.from($('mvDuration').options).some(o=>o.value===String(j.script?.sceneLength)))$('mvDuration').value=j.script.sceneLength;
+  }
   if($('scriptContainer').dataset.gizJob!==j.id&&j.options){window.SBGiz?.restore(j.options);$('scriptContainer').dataset.gizJob=j.id;for(const [id,key]of [['mvModel','model'],['i2iModel','imageModel']])if(j.options[key]){$(id).value=j.options[key];$(id).dispatchEvent(new Event('change'));}}
   $('outputPanel').classList.add('visible');
   $('makeVideoSection').style.display='block';
@@ -960,12 +977,13 @@ $('btnMakeVideo').onclick=async()=>{
   const engine=$('mvModel').value;
   let perScene=mvDuration();
   if(engine==='omni-flash')perScene=8;
+  else if(isFlamaVideo())perScene=Math.max(3,Math.min(15,perScene));
   else if(engine.startsWith('wan3.0'))perScene=[1,2,3,4,5,10,15,20,25,30].reduce((b,a)=>Math.abs(a-perScene)<Math.abs(b-perScene)?a:b,5);
   else if(!engine.startsWith('giz:'))perScene=Math.max(1,Math.min(15,perScene));
   if(!confirm('Queue a film with '+scenes.length+' scenes (~'+perScene+' seconds each)? Generation will continue in the cloud after you close this page.'))return;
   $('btnMakeVideo').disabled=true;$('mvStatus').textContent='Saving background film…';$('mvStatus').style.display='block';
   try{
-    const payload=vaultPayload({scenes:scenes.map((_,i)=>({imagePrompt:sceneImageText(i),videoPrompt:sceneVideoText(i),imageUrl:sceneImages[i]||''})),
+    const payload=vaultPayload({kind:'film',scenes:scenes.map((_,i)=>({imagePrompt:sceneImageText(i),videoPrompt:sceneVideoText(i),imageUrl:sceneImages[i]||''})),
       model:engine,imageModel:$('i2iModel').value,ratio:$('ratio').value,resolution:$('mvResolution').value,duration:perScene,chained:$('mvChained').checked,
       refImageUrl:refAnchorUrl()||trendThumbnail,referenceImages:getRefs().map(ref=>ref.imageUrl).filter(Boolean),trendName:name,tagline});
     await queueStudioJob(payload);

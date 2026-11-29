@@ -3,6 +3,9 @@
 const assert=require('node:assert/strict');
 const fs=require('node:fs/promises');const path=require('node:path');const os=require('node:os');const http=require('node:http');const {execFileSync}=require('node:child_process');
 const {test,before,after}=require('node:test');
+const {VIDEO_MODEL:flamaModel}=require('../web/flama-video');
+const flamaEndpoint='https://ai.tryflama.com/v1/interactions';
+let flamaSubmits=0;const flamaPolls=new Map();
 let root,handler,server,base,alice,bob,video,jobId;const messages=[],external=[],hosted=new Map();const nativeFetch=global.fetch;
 const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a3XcAAAAASUVORK5CYII=','base64');
 const body={requestKey:'offline-worker-key-1234',source:'sjinn',title:'Closed laptop test',model:'wan3.0-video-prime',imageModel:'aqua:qwen-image-3.0-pro',ratio:'16:9',resolution:'720P',duration:5,chained:true,scenes:[{imagePrompt:'A landscape',videoPrompt:'Camera moves slowly'}]};
@@ -11,12 +14,25 @@ async function request(route,user,options={}){return nativeFetch(base+route,{...
 async function signup(email){return (await request('/api/auth/signup',null,{method:'POST',body:JSON.stringify({name:'Offline User',email,password:'offline-password-12345'})})).json();}
 before(async()=>{
  root=await fs.mkdtemp(path.join(os.tmpdir(),'studio-worker-'));process.env.STORYBOARD_DATA_DIR=root;delete process.env.VERCEL;delete process.env.DATABASE_URL;
- process.env.SESSION_SECRET='offline-studio-worker-secret';process.env.AQUA_API_KEY='offline-key';process.env.NOVITA_API_KEY='offline-key';process.env.NOVITA_BASE_URL='https://novita.test';process.env.PAXSENIX_API_KEY='offline-key';
+  process.env.SESSION_SECRET='offline-studio-worker-secret';process.env.AQUA_API_KEY='offline-key';process.env.NOVITA_API_KEY='offline-key';process.env.NOVITA_BASE_URL='https://novita.test';process.env.PAXSENIX_API_KEY='offline-key';
+  process.env.FLAMA_API_KEY='offline-flama-key';
  const ffmpeg=require('ffmpeg-static');const mp4=path.join(root,'fixture.mp4');execFileSync(ffmpeg,['-y','-f','lavfi','-i','color=c=blue:s=64x64:d=0.4','-c:v','libx264','-pix_fmt','yuv420p',mp4],{stdio:'ignore'});video=await fs.readFile(mp4);
  require('../web/studio-queue').publish=async(m,delay)=>{messages.push({m,delay});};
  handler=require('../web/server');await listen();alice=await signup('alice@worker.test');bob=await signup('bob@worker.test');assert.ok(alice.token&&bob.token);
  global.fetch=async(url,options={})=>{
-  const u=String(url);external.push({url:u,method:options.method,body:typeof options.body==='string'?options.body:undefined});
+   const u=String(url);external.push({url:u,method:options.method,body:typeof options.body==='string'?options.body:undefined});
+   if(u===flamaEndpoint){
+    assert.equal(options.method,'POST');assert.equal(options.headers.Authorization,'Bearer offline-flama-key');
+    const id='v1_'+(++flamaSubmits);
+    return Response.json({status:'in_progress',id},{status:202});
+   }
+   if(u.startsWith(flamaEndpoint+'/')){
+    assert.equal(options.method,'GET');assert.equal(options.headers.Authorization,'Bearer offline-flama-key');
+    const id=u.split('/').at(-1),count=(flamaPolls.get(id)||0)+1;flamaPolls.set(id,count);
+    if(count===1)return new Response(null,{status:503});
+    const part=Number(id.slice(3))%2===0?{uri:'https://fixture.test/video.mp4'}:{data:video.toString('base64')};
+    return Response.json({status:'completed',id,steps:[{type:'model_output',content:[{type:'video',mime_type:'video/mp4',...part}]}]});
+   }
   if(u==='https://api.aquadevs.com/v1/images/generations')return Response.json({data:[{url:'https://fixture.test/image.png'}]});
   if(u==='https://novita.test/v1/submit')return Response.json({ok:true,taskId:'original-video-task'});
   if(u.includes('/v1/status/'))return Response.json({status:'SUCCEEDED',output:{results:[{url:'https://fixture.test/video.mp4'}]}});
@@ -59,6 +75,29 @@ test('Omni Flash submits asynchronously and resumes its original task through th
 test('cloud queue trigger and studio UI cannot depend on browser orchestration',async()=>{
  const config=JSON.parse(await fs.readFile(path.join(__dirname,'../vercel.json'),'utf8'));assert.equal(config.functions['api/studio-worker.js'].experimentalTriggers[0].topic,'studio-generation');
  const ui=await fs.readFile(path.join(__dirname,'../web/public/flashloop-studio.html'),'utf8');const makeVideo=ui.slice(ui.indexOf("$('btnMakeVideo').onclick"));assert.match(makeVideo,/queueStudioJob/);assert.match(ui,/\/api\/studio-jobs/);assert.doesNotMatch(makeVideo,/\/api\/flashloop\/(generate-video|combine|generate-i2i)/);assert.match(ui,/restoreStudioJobs\(\)/);
+});
+
+test('Flama renders through saved Storyboard, Flashloop and SJinn jobs without resubmitting on a transient poll error',async()=>{
+ const models=await(await request('/api/models')).json();assert.ok(models.video.some(m=>m.id===flamaModel));
+ const imageUrl='https://fixture.test/image.png';
+ for(const source of ['storyboard','flashloop','sjinn']){
+  const offset=external.length;
+  const options={source,requestKey:'offline-flama-'+source,ratio:'9:16',resolution:'1080P',title:'Flama fixture',duration:15};
+  const payload=source==='storyboard'?{...options,kind:'storyboard',mode:'videos',videoModel:flamaModel,framesData:[{frame:1,duration_sec:15,animation_prompt:'Paper boat',generated_image_url:imageUrl}]}:{...options,kind:'film',model:flamaModel,scenes:[{imageUrl,videoPrompt:'Paper boat'}]};
+  const response=await request('/api/studio-jobs',alice,{method:'POST',body:JSON.stringify(payload)});assert.equal(response.status,202);
+  const {job}=await response.json();
+  let steps=0;while(messages.length){await handler.processStudioJob(messages.shift().m);assert.ok(++steps<10);}
+  const saved=await handler.__internal.studioJobs.get(alice.user,job.id);assert.equal(saved.status,'completed',JSON.stringify(saved));
+  assert.match(saved.scenes[0].clip_url,/^https:\/\/fixture.test\/hosted\//);
+  assert.match(saved.scenes[0].chain_image_url,/^https:\/\/fixture.test\/hosted\//);
+  const calls=external.slice(offset),post=calls.filter(r=>r.url===flamaEndpoint);
+  assert.equal(post.length,1);assert.equal(calls.filter(r=>r.url===`${flamaEndpoint}/v1_${flamaSubmits}`).length,2);
+  assert.ok(!calls.some(r=>r.url.includes('/ai-video/')||r.url.includes('novita.test')));
+  const sent=JSON.parse(post[0].body);assert.equal(sent.model,'gemini-omni-1.2-flash');
+  assert.deepEqual(sent.response_format,{type:'video',aspect_ratio:'9:16',resolution:'1080p',duration:'15s'});
+  assert.deepEqual(sent.input[0],{type:'image',mime_type:'image/png',data:png.toString('base64')});
+  assert.match(sent.input[1].text,/starting frame.*Paper boat/s);
+ }
 });
 
 test('Storyboard cloud film survives browser disconnect, locks animatic medium and prepares clips in separate steps',async()=>{
