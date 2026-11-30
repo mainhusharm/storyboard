@@ -5,6 +5,9 @@ const fs=require('node:fs/promises');const path=require('node:path');const os=re
 const {test,before,after}=require('node:test');
 const {VIDEO_MODEL:flamaModel}=require('../web/flama-video');
 const {IMAGE_MODEL:flamaImageModel}=require('../web/flama-image');
+const {VIDEO_MODEL:mediaioModel}=require('../web/mediaio-video');
+const mediaioBase='https://vapi.media.io';
+let mediaioSubmits=0;const mediaioPolls=new Map();
 const flamaEndpoint='https://ai.tryflama.com/v1/interactions';
 let flamaSubmits=0;const flamaPolls=new Map();
 let root,handler,server,base,alice,bob,video,jobId;const messages=[],external=[],hosted=new Map();const nativeFetch=global.fetch;
@@ -17,11 +20,22 @@ before(async()=>{
  root=await fs.mkdtemp(path.join(os.tmpdir(),'studio-worker-'));process.env.STORYBOARD_DATA_DIR=root;delete process.env.VERCEL;delete process.env.DATABASE_URL;
   process.env.SESSION_SECRET='offline-studio-worker-secret';process.env.AQUA_API_KEY='offline-key';process.env.NOVITA_API_KEY='offline-key';process.env.NOVITA_BASE_URL='https://novita.test';process.env.PAXSENIX_API_KEY='offline-key';
   process.env.FLAMA_API_KEY='offline-flama-key';
+  process.env.MEDIAIO_API_TOKEN='offline-mediaio-token';process.env.MEDIAIO_CLIENT_SN='offline-client-sn';
  const ffmpeg=require('ffmpeg-static');const mp4=path.join(root,'fixture.mp4');execFileSync(ffmpeg,['-y','-f','lavfi','-i','color=c=blue:s=64x64:d=0.4','-c:v','libx264','-pix_fmt','yuv420p',mp4],{stdio:'ignore'});video=await fs.readFile(mp4);
  require('../web/studio-queue').publish=async(m,delay)=>{messages.push({m,delay});};
  handler=require('../web/server');await listen();alice=await signup('alice@worker.test');bob=await signup('bob@worker.test');assert.ok(alice.token&&bob.token);
  global.fetch=async(url,options={})=>{
    const u=String(url);external.push({url:u,method:options.method,body:typeof options.body==='string'?options.body:undefined});
+   if(u.startsWith(mediaioBase+'/')){
+    assert.equal(options.method,'POST');assert.equal(options.headers.Authorization,'Bearer offline-mediaio-token');
+    assert.equal(options.headers['X-Client-Sn'],'offline-client-sn');
+    if(u===mediaioBase+'/v1/mcp/ai/create')return Response.json({code:0,data:{task_id:'short-id',full_id:'video_'+(++mediaioSubmits)}});
+    assert.equal(u,mediaioBase+'/v1/ai/result/batch');
+    const [id]=JSON.parse(options.body).task_ids,count=(mediaioPolls.get(id)||0)+1;mediaioPolls.set(id,count);
+    if(count===1)return new Response(null,{status:503});
+    if(count===2)return Response.json({code:0,data:[{task_id:id,status:2}]});
+    return Response.json({code:0,data:[{task_id:id,status:id==='video_4'?4:3,result:[{mime_type:'video/mp4',file_link:'https://fixture.test/video.mp4'}]}]});
+   }
    if(u===flamaEndpoint){
     assert.equal(options.method,'POST');assert.equal(options.headers.Authorization,'Bearer offline-flama-key');
     const input=JSON.parse(options.body);
@@ -139,6 +153,35 @@ test('Flama Nano Banana 2.1 renders Storyboard portraits and anchored scenes plu
  assert.deepEqual(sent[1].response_format,{type:'image',aspect_ratio:'9:16'});
  assert.deepEqual(sent[1].input[0],{type:'image',mime_type:'image/png',data:png.toString('base64')});
  assert.match(sent[1].input[1].text,/same faces/i);
+});
+
+test('Media.io MiniMax H3 runs text-only saved jobs in all three studios and polls the same task',async()=>{
+ const models=await(await request('/api/models')).json();assert.ok(models.video.some(m=>m.id===mediaioModel));
+ for(const source of ['storyboard','flashloop','sjinn','failure']){
+  const offset=external.length;
+  const options={source,requestKey:'offline-mediaio-'+source,ratio:'9:16',resolution:'1080P',title:'MiniMax candle',duration:25};
+  const payload=source==='storyboard'?{...options,kind:'storyboard',mode:'videos',videoModel:mediaioModel,framesData:[{frame:1,duration_sec:25,animation_prompt:'A candle flame flickers'}]}:{...options,kind:'film',model:mediaioModel,scenes:[{videoPrompt:'A candle flame flickers'}]};
+  const response=await request('/api/studio-jobs',alice,{method:'POST',body:JSON.stringify(payload)});assert.equal(response.status,202);
+  const {job}=await response.json();
+  let steps=0;while(messages.length){await handler.processStudioJob(messages.shift().m);assert.ok(++steps<12);}
+  const saved=await handler.__internal.studioJobs.get(alice.user,job.id);
+  assert.equal(saved.status,source==='failure'?'failed':'completed',JSON.stringify(saved));
+  if(source==='failure')assert.match(saved.error,/did not complete/);
+  else {
+   assert.match(saved.scenes[0].clip_url,/^https:\/\/fixture.test\/hosted\//);
+   assert.ok(!saved.scenes[0].chain_image_url);
+   if(source==='storyboard')assert.equal(saved.board.frames[0].duration_sec,5);
+   else assert.equal(saved.script.sceneLength,5);
+  }
+  const calls=external.slice(offset),post=calls.filter(r=>r.url===mediaioBase+'/v1/mcp/ai/create');
+  assert.equal(post.length,1);assert.ok(!calls.some(r=>r.url.includes('/ai-video/')||r.url.includes('/images/generations')));
+  const submitted=JSON.parse(post[0].body);
+  assert.equal(submitted.uni_fun_code,'text2video_minimax_h3_switch');
+  assert.match(submitted.data.prompt,/candle flame flickers/);
+  assert.deepEqual({...submitted.data,prompt:''},{duration:'5',pe_scene:'mi480p',prompt:'',ratio:'9:16',resolution:'480p',unlimit:true});
+  const polls=calls.filter(r=>r.url===mediaioBase+'/v1/ai/result/batch');
+  assert.equal(polls.length,3);assert.ok(polls.every(r=>JSON.parse(r.body).task_ids[0]==='video_'+mediaioSubmits));
+ }
 });
 
 test('Storyboard cloud film survives browser disconnect, locks animatic medium and prepares clips in separate steps',async()=>{

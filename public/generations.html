@@ -161,7 +161,7 @@ async function waitForLocalJob(R,IO){
   throw new Error('local storyboard generation did not finish in time');
 }
 async function executeRun(R, IO=DEFAULT_IO){
-  if((IS_VERCEL_CLIENT||Object.keys(R.opts.giz||{}).length||R.opts.musicModel||R.opts.videoModel==='flama:gemini-omni-1.2-flash')&&IO===DEFAULT_IO)return executeCloudRun(R);
+  if((IS_VERCEL_CLIENT||Object.keys(R.opts.giz||{}).length||R.opts.musicModel||['flama:gemini-omni-1.2-flash','mediaio:minimax-h3'].includes(R.opts.videoModel))&&IO===DEFAULT_IO)return executeCloudRun(R);
   const O=R.opts;
   const req=(path,body,opts)=>IO.call(path,body,R,opts);
   try{
@@ -393,7 +393,7 @@ $('btnBatch').onclick=()=>{
       'flama:gemini-nano-banana-2.1':'Nano Banana 2.1 — Flama','xclis:gpt-image-2.5-sunburst-az':'GPT Image 2.5 Sunburst AZ — xclis','xclis:gpt-image-2.5-sunburst':'GPT Image 2.5 Sunburst — xclis','xclis:gpt-image-2.5-flare-az':'GPT Image 2.5 Flare AZ — xclis','xclis:gpt-image-2.5-flare':'GPT Image 2.5 Flare — xclis'};
     $('imageModel').innerHTML=(m.image||[]).map(x=>`<option value="${esc(x)}">${esc(IMG_LABELS[x]||x)}</option>`).join('');
   $('videoModel').innerHTML=(m.video||[]).map(x=>`<option value="${esc(x.id||x)}">${esc(x.label||x)}</option>`).join('');
-    $('videoModel').addEventListener('change',()=>{if($('videoModel').value==='flama:gemini-omni-1.2-flash')$('clipDuration').value='15';});
+    $('videoModel').addEventListener('change',()=>{if($('videoModel').value==='flama:gemini-omni-1.2-flash')$('clipDuration').value='15';else if($('videoModel').value==='mediaio:minimax-h3')$('clipDuration').value='5';});
     $('narrationMode').innerHTML=(m.narrationModes||[]).map(x=>`<option value="${esc(x.id||x)}">${esc(x.label||x)}</option>`).join('');
     $('voice').innerHTML=(m.voices||[]).map(x=>`<option value="${esc(x.id||x)}">${esc(x.label||x)}</option>`).join('');
     $('language').innerHTML=(m.languages||[]).map(x=>`<option value="${esc(x.id||x)}">${esc(x.label||x)}</option>`).join('');

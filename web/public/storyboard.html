@@ -231,7 +231,7 @@ The Director AI will:
         <option value="2">2s — Wan 3.0</option>
         <option value="3">3s — Wan 3.0</option>
         <option value="4">4s — Wan 3.0</option>
-        <option value="5">5s — Wan 3.0</option>
+        <option value="5">5s — Media.io MiniMax H3 / Wan 3.0</option>
          <option value="15">15 seconds — Gemini Omni 1.2 Flash / Wan 3.0</option>
         <option value="20">20 seconds — Wan 3.0</option>
         <option value="25">25 seconds — Wan 3.0</option>
@@ -276,6 +276,7 @@ The Director AI will:
       </select>
        <label class="f">Video resolution</label>
       <select id="videoResolution">
+        <option value="480P" hidden>480P — Media.io MiniMax H3</option>
         <option value="720P">720P — faster</option>
         <option value="1080P" selected>1080P — higher detail</option>
       </select>
@@ -608,19 +609,25 @@ async function init(){
   // Wan 3.0 models: 30s — the long-shot default — other Novita models: 5s)
   $('videoModel').onchange=()=>{
     const v=$('videoModel').value;
-    $('clipDuration').value = v==='flama:gemini-omni-1.2-flash' ? '15' : v==='grok-video' ? '6'
+    $('clipDuration').value = v==='mediaio:minimax-h3' ? '5' : v==='flama:gemini-omni-1.2-flash' ? '15' : v==='grok-video' ? '6'
       : (v==='omni-flash'||v==='veo-3.1') ? '8'
       : v.startsWith('wan3.0') ? '30'
       : v.startsWith('wan') ? '5' : '8';
   };
-  function syncFlamaOptions(){
+  function syncVideoOptions(){
     const flama=$('videoModel').value==='flama:gemini-omni-1.2-flash';
-    if(flama){
+    const mediaio=$('videoModel').value==='mediaio:minimax-h3';
+    const resolution=$('videoResolution');
+    if(mediaio){$('clipDuration').value='5';resolution.value='480P';}
+    else if(resolution.value==='480P')resolution.value='1080P';
+    resolution.disabled=mediaio;
+    $('chainContinuity').disabled=mediaio;
+    if(flama||mediaio){
       if(!['16:9','9:16'].includes($('ratio').value))$('ratio').value=$('ratio').value==='3:4'?'9:16':'16:9';
       if(Number($('clipDuration').value)<3||Number($('clipDuration').value)>15)$('clipDuration').value='15';
     }
   }
-  for(const id of ['videoModel','ratio','clipDuration'])$(id).addEventListener('change',syncFlamaOptions);
+  for(const id of ['videoModel','ratio','clipDuration'])$(id).addEventListener('change',syncVideoOptions);
   $('script').oninput=()=>$('charcount').textContent=$('script').value.length+' chars';
   await refresh();
   poll();setInterval(poll,2500);
@@ -864,7 +871,7 @@ let SUBMITTING=false;
  async function postJob(path, body){
   if((path==='/char-refs'||path==='/images')&&body?.imageModel?.startsWith('giz:'))return queueCloudFilm({mode:path==='/char-refs'?'references':'images',framesData:FRAMES,characters:CHARS,...body,onlyCharacters:Array.isArray(body.force)?body.force:undefined});
   if(path==='/narration'&&body?.narrationEngine?.startsWith('giz:'))return queueCloudFilm({mode:'narration',framesData:FRAMES,characters:CHARS,...body});
-  if(path==='/videos'&&(body?.videoModel?.startsWith('giz:')||body?.videoModel==='flama:gemini-omni-1.2-flash'))return queueCloudFilm({mode:'videos',framesData:FRAMES,characters:CHARS,...body});
+  if(path==='/videos'&&(body?.videoModel?.startsWith('giz:')||usesSavedVideoQueue(body?.videoModel)))return queueCloudFilm({mode:'videos',framesData:FRAMES,characters:CHARS,...body});
   if(SUBMITTING) return null;
   if(!(await guardBusy())) return null;
   clearLocalLog();
@@ -905,7 +912,7 @@ $('btnAuto').onclick=async()=>{
   if(script.length<10)return alert('Paste a script first.');
   if(!confirm(`Full auto pipeline: archives old renders, then builds storyboard → character refs → images → ${$('narrationMode').value==='tts'?'TTS narration → ':''}videos → final film. Language: ${$('language').selectedOptions[0]?.text||'English'}. This can take 20–60 minutes. Start?`))return;
   if(!(await guardBusy()))return;
-  if(IS_VERCEL_CLIENT||window.SBGiz?.active()||$('videoModel').value==='flama:gemini-omni-1.2-flash') return queueCloudFilm({script,voiceUrls:{}});
+  if(IS_VERCEL_CLIENT||window.SBGiz?.active()||usesSavedVideoQueue()) return queueCloudFilm({script,voiceUrls:{}});
   clearLocalLog();
   const r=await api('/run-all',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
     ...(window.SBModelscope?.payload()||{}),script,model:$('chatModel').value,duration:Number($('duration').value),look:$('look').value,
@@ -1206,8 +1213,9 @@ async function pollVideoTask(frameNum, task, body, idx, total){
 // the whole-board synchronous POST always times out. Splitting per-frame keeps each
 // request small; the server returns the rendered frame (with chain anchor) so the
 // next frame can anchor across separate invocations.
+function usesSavedVideoQueue(model=$('videoModel').value){return ['mediaio:minimax-h3','flama:gemini-omni-1.2-flash'].includes(model);}
 $('btnVideos').onclick=async()=>{
-  if($('videoModel').value.startsWith('giz:')||$('videoModel').value==='flama:gemini-omni-1.2-flash')return queueCloudFilm({mode:'videos',framesData:FRAMES,characters:CHARS});
+  if($('videoModel').value.startsWith('giz:')||usesSavedVideoQueue())return queueCloudFilm({mode:'videos',framesData:FRAMES,characters:CHARS});
   if(IS_VERCEL_CLIENT) return runVideosVercel();
   await postJob('/videos',sbPayload({ratio:$('ratio').value,resolution:$('videoResolution').value,videoModel:$('videoModel').value,style:$('style').value,force:true,chainContinuity:$('chainContinuity').checked,narrationMode:$('narrationMode').value}));
 };
@@ -1274,7 +1282,7 @@ $('btnNarration').onclick=async()=>{
   if(r&&r.narrationUrl){try{localStorage.setItem('sb_narr_url',r.narrationUrl)}catch(e){}}
 };
 $('btnCombine').onclick=async()=>{
-  if(IS_VERCEL_CLIENT||window.SBGiz?.active()||$('videoModel').value==='flama:gemini-omni-1.2-flash')return queueCloudFilm({mode:'combine',framesData:FRAMES,characters:CHARS,clipUrls:loadClipUrls(),narrationUrl:localStorage.getItem('sb_narr_url')||''});
+  if(IS_VERCEL_CLIENT||window.SBGiz?.active()||usesSavedVideoQueue())return queueCloudFilm({mode:'combine',framesData:FRAMES,characters:CHARS,clipUrls:loadClipUrls(),narrationUrl:localStorage.getItem('sb_narr_url')||''});
   // Cross-instance recovery: clips + narration live on the instance that rendered
   // them — pass their hosted URLs so combine can re-download anything missing.
   const clipUrls=loadClipUrls();

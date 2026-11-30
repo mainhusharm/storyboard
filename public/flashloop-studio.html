@@ -319,6 +319,9 @@ A different story…" style="width:100%;min-height:150px"></textarea><button id=
             <optgroup label="Flama">
               <option value="flama:gemini-omni-1.2-flash">Gemini Omni 1.2 Flash — up to 15s</option>
             </optgroup>
+            <optgroup label="Media.io">
+              <option value="mediaio:minimax-h3">MiniMax H3 — 5s, 480p, text-to-video</option>
+            </optgroup>
             <optgroup label="Wan 3.0 — Novita · up to 30s · image-anchored">
               <option value="wan3.0-video-prime">Wan 3.0 Prime</option>
               <option value="wan3.0-video">Wan 3.0</option>
@@ -372,6 +375,7 @@ A different story…" style="width:100%;min-height:150px"></textarea><button id=
       <div class="field" style="max-width:260px;margin:0 0 12px">
         <label for="mvResolution">④ Video Resolution</label>
         <select id="mvResolution">
+          <option value="480P" hidden>480P — Media.io MiniMax H3</option>
           <option value="720P">720P — faster</option>
           <option value="1080P" selected>1080P — higher detail</option>
         </select>
@@ -756,6 +760,7 @@ let sceneImages = {}; // scene index -> public first-frame image URL (session ca
 // wan2.x caps at 15s, omni-flash is fixed 8s).
 const WAN3_MAX = 30;
 function isFlamaVideo(){return $('mvModel').value==='flama:gemini-omni-1.2-flash';}
+function isMediaioVideo(){return $('mvModel').value==='mediaio:minimax-h3';}
 function mvDuration(){
   // ③ Duration is the source of truth; #sceneLength is the hidden mirror the
   // scene planner reads, so prompts and renders always use the same length.
@@ -768,14 +773,15 @@ function syncMvDuration(){
   if(!d)return;
   const n=Number(d.value)||8;
   if(v==='omni-flash') d.value='8';
+  else if(isMediaioVideo()) d.value='5';
   else if(isFlamaVideo()) d.value=String(Math.max(3,Math.min(15,n)));
   else if(v.startsWith('wan3.0')&&![1,2,3,4,5,10,15,20,25,30].includes(n)) d.value='30';
   else if(!v.startsWith('wan3.0')&&!v.startsWith('giz:')&&n>15) d.value='15';
   $('sceneLength').value=d.value;
 }
-function syncFlamaRatio(){
+function syncVideoRatio(){
   const ratio=$('ratio');
-  if(isFlamaVideo()&&!['16:9','9:16'].includes(ratio.value))ratio.value=ratio.value==='3:4'?'9:16':'16:9';
+  if((isFlamaVideo()||isMediaioVideo())&&!['16:9','9:16'].includes(ratio.value))ratio.value=ratio.value==='3:4'?'9:16':'16:9';
 }
 function syncMvEngine(){
   const sel=$('mvModel');
@@ -783,7 +789,11 @@ function syncMvEngine(){
   const v=sel.value;
   $('btnMakeVideo').textContent='🎬 Make Video ('+((sel.options[sel.selectedIndex]?.text||v).split('—')[0].trim()||'Select a model')+')';
   syncMvDuration();
-  syncFlamaRatio();
+  syncVideoRatio();
+  const resolution=$('mvResolution');
+  if(isMediaioVideo())resolution.value='480P';else if(resolution.value==='480P')resolution.value='1080P';
+  resolution.disabled=isMediaioVideo();
+  $('mvChained').disabled=isMediaioVideo();
   const s=$('mvSummary'); if(s) s.textContent=mvSummaryText();
 }
 document.getElementById('mvModel').addEventListener('change',syncMvEngine);
@@ -792,7 +802,7 @@ document.getElementById('mvDuration').addEventListener('change',()=>{
   if (typeof syncSceneLength === 'function') syncSceneLength();   // refresh scene-count preview
   const s=$('mvSummary'); if(s) s.textContent=mvSummaryText();
 });
-document.getElementById('ratio').addEventListener('change',()=>{ syncFlamaRatio(); $('mvSummary')&&($('mvSummary').textContent=mvSummaryText()); });
+document.getElementById('ratio').addEventListener('change',()=>{ syncVideoRatio(); $('mvSummary')&&($('mvSummary').textContent=mvSummaryText()); });
 document.getElementById('mvResolution').addEventListener('change',()=>{ $('mvSummary').textContent=mvSummaryText(); });
 // One-line readout of exactly what every scene will be rendered as.
 function mvSummaryText(){
@@ -803,11 +813,12 @@ function mvSummaryText(){
   const want=mvDuration();
   let dur=want;
   if(v==='omni-flash') dur=8;
+  else if(isMediaioVideo()) dur=5;
   else if(isFlamaVideo()) dur=Math.max(3,Math.min(15,want));
   else if(v.startsWith('wan3.0')) dur=[1,2,3,4,5,10,15,20,25,30].reduce((b,a)=>Math.abs(a-want)<Math.abs(b-want)?a:b,5);
   else if(!v.startsWith('giz:')) dur=Math.max(1,Math.min(15,want));
   const r=$('ratio').value;
-  const px=isFlamaVideo() ? $('mvResolution').value.toLowerCase() : ({ '16:9':'1280×720','9:16':'720×1280','1:1':'1024×1024','4:3':'1024×768','3:4':'768×1024' }[r]||r);
+  const px=isMediaioVideo() ? '480p, text-to-video only' : isFlamaVideo() ? $('mvResolution').value.toLowerCase() : ({ '16:9':'1280×720','9:16':'720×1280','1:1':'1024×1024','4:3':'1024×768','3:4':'768×1024' }[r]||r);
   const n=scenes.length||0;
   const tot=Math.round(n*dur/60*10)/10;
   return `${n} scene${n===1?'':'s'} · ${model} · ${dur}s per scene · ${r} (${px}) · ≈${tot} min final film`;
@@ -978,6 +989,7 @@ $('btnMakeVideo').onclick=async()=>{
   const engine=$('mvModel').value;
   let perScene=mvDuration();
   if(engine==='omni-flash')perScene=8;
+  else if(isMediaioVideo())perScene=5;
   else if(isFlamaVideo())perScene=Math.max(3,Math.min(15,perScene));
   else if(engine.startsWith('wan3.0'))perScene=[1,2,3,4,5,10,15,20,25,30].reduce((b,a)=>Math.abs(a-perScene)<Math.abs(b-perScene)?a:b,5);
   else if(!engine.startsWith('giz:'))perScene=Math.max(1,Math.min(15,perScene));
