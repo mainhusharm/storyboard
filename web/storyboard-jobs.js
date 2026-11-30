@@ -24,6 +24,7 @@ function validate(body){
   const mode=['combine','references','images','narration','videos'].includes(body.mode)?body.mode:'full';if(mode==='combine'&&(!frames.length||frames.some(f=>!f.clip_url)))throw bad('Finish rendering every scene first. Combine needs all saved clip URLs.');
   if(!['full','combine'].includes(mode)&&!frames.length)throw bad('Generate a storyboard before running an individual phase.');
    const targets=Array.isArray(body.frames)?body.frames.map(Number):frames.map(f=>f.frame);
+   if(isMediaio&&mode==='videos'&&frames.some(f=>targets.includes(f.frame)&&!f.generated_image_url))throw bad('Generate the scene images before rendering videos with Media.io MiniMax H3.');
    if((isFlama||isMediaio)&&['full','videos'].includes(mode))for(const f of frames)if((mode==='full'&&!f.clip_url)||(mode==='videos'&&targets.includes(f.frame)))f.duration_sec=isMediaio?mediaio.DURATION:flama.durationFor(f.duration_sec);
   const onlyCharacters=Array.isArray(body.onlyCharacters)?body.onlyCharacters.map(String):characters.map(c=>c.id);
   if(mode==='references')for(const c of characters)if(onlyCharacters.includes(c.id)){c.reference_image_url='';delete c.gizTask;}
@@ -33,13 +34,13 @@ function validate(body){
  return {kind:'storyboard',source:'storyboard',mode,script,model:text(body.model||body.chatModel,100)||'gemini-2.5-pro',title:text(body.title||script.split('\n').find(s=>s.trim()),160).replace(/^#+\s*/,'' )||'Storyboard film',
    style:body.style||'cinematic',videoModel,imageModel:text(body.imageModel,100)||'nano-banana-pro',duration:Math.max(10,Math.min(600,Number(body.duration)||120)),clipDuration:isMediaio?mediaio.DURATION:isFlama?flama.durationFor(body.clipDuration):Math.max(1,Math.min(30,Number(body.clipDuration)||6)),
    ratio:isMediaio?mediaio.ratioFor(body.ratio):isFlama?flama.ratioFor(body.ratio):['16:9','9:16','1:1','4:3','3:4'].includes(body.ratio)?body.ratio:'16:9',resolution:isMediaio?mediaio.RESOLUTION:body.resolution==='1080P'||(isFlama&&!body.resolution)?'1080P':'720P',look:text(body.look,6000),voice:text(body.voice,100)||'female',language:text(body.language,20)||'en',
-   narrationMode:body.narrationMode==='prompt'?'prompt':'tts',narrationEngine:text(body.narrationEngine,40)||'fish',narrVolume:body.narrVolume,origVolume:body.origVolume,narrationUrl:body.narrationMode==='prompt'?'':url(body.narrationUrl),consistency:body.consistency!==false,chained:!isMediaio&&body.chainContinuity!==false,
+    narrationMode:body.narrationMode==='prompt'?'prompt':'tts',narrationEngine:text(body.narrationEngine,40)||'fish',narrVolume:body.narrVolume,origVolume:body.origVolume,narrationUrl:body.narrationMode==='prompt'?'':url(body.narrationUrl),consistency:body.consistency!==false,chained:body.chainContinuity!==false,
    targets,onlyCharacters,voiceUrls,giz:gizOptions,musicModel:body.musicModel||'',musicUrl:url(body.musicUrl),musicVolume:Math.max(0,Math.min(1,Number(body.musicVolume??0.15))),modelscope:body.modelscope&&typeof body.modelscope==='object'?copy(body.modelscope):undefined,characters,framesData:frames,scenes:frames.map(f=>({imageUrl:f.generated_image_url}))};
 }
 function initialize(j){j.board={characters:j.input.characters,frames:j.input.framesData};if(giz.meta(j.input.imageModel)&&j.input.mode==='full')for(const c of j.board.characters)if(c.reference_style!==j.input.style)c.reference_image_url='';j.scenes=j.board.frames.map(f=>({image:f.generated_image_url,clip:f.clip_url,chain:f.chain_image_url,voice:j.input.mode==='narration'?'':j.input.voiceUrls?.[f.frame],stage:f.clip_url?'video-ready':'queued'}));}
 function next(j){
  const I=j.input,B=j.board;if(!B.frames.length)return {kind:'board',key:'board'};
-  const needsAutomaticImages=I.mode==='full'&&I.videoModel!==mediaio.VIDEO_MODEL;
+  const needsAutomaticImages=I.mode==='full';
   if((needsAutomaticImages&&I.consistency)||I.mode==='references'){const i=B.characters.findIndex(c=>!c.reference_image_url&&(I.mode!=='references'||I.onlyCharacters.includes(c.id)));if(i>=0)return {kind:B.characters[i].gizTask?'reference-poll':'reference',i,key:'reference:'+i};}
   if(I.mode==='references')return {kind:'phase-complete',key:'phase-complete'};
   if(needsAutomaticImages||I.mode==='images'){const i=j.scenes.findIndex((s,i)=>!s.image&&!s.clip&&(I.mode!=='images'||I.targets.includes(B.frames[i].frame)));if(i>=0)return {kind:j.scenes[i].imageTask?'frame-image-poll':'frame-image',i,key:'frame-image:'+i};}

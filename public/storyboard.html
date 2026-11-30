@@ -231,8 +231,8 @@ The Director AI will:
         <option value="2">2s — Wan 3.0</option>
         <option value="3">3s — Wan 3.0</option>
         <option value="4">4s — Wan 3.0</option>
-        <option value="5">5s — Media.io MiniMax H3 / Wan 3.0</option>
-         <option value="15">15 seconds — Gemini Omni 1.2 Flash / Wan 3.0</option>
+        <option value="5">5s — Wan 3.0</option>
+        <option value="15">15 seconds — Media.io MiniMax H3 / Gemini Omni 1.2 Flash / Wan 3.0</option>
         <option value="20">20 seconds — Wan 3.0</option>
         <option value="25">25 seconds — Wan 3.0</option>
         <option value="30" id="clipOpt30">30 seconds — Wan 3.0 (long shot)</option>
@@ -276,7 +276,7 @@ The Director AI will:
       </select>
        <label class="f">Video resolution</label>
       <select id="videoResolution">
-        <option value="480P" hidden>480P — Media.io MiniMax H3</option>
+        <option value="768P" hidden>768P — Media.io MiniMax H3</option>
         <option value="720P">720P — faster</option>
         <option value="1080P" selected>1080P — higher detail</option>
       </select>
@@ -609,7 +609,7 @@ async function init(){
   // Wan 3.0 models: 30s — the long-shot default — other Novita models: 5s)
   $('videoModel').onchange=()=>{
     const v=$('videoModel').value;
-    $('clipDuration').value = v==='mediaio:minimax-h3' ? '5' : v==='flama:gemini-omni-1.2-flash' ? '15' : v==='grok-video' ? '6'
+    $('clipDuration').value = usesSavedVideoQueue(v) ? '15' : v==='grok-video' ? '6'
       : (v==='omni-flash'||v==='veo-3.1') ? '8'
       : v.startsWith('wan3.0') ? '30'
       : v.startsWith('wan') ? '5' : '8';
@@ -618,10 +618,9 @@ async function init(){
     const flama=$('videoModel').value==='flama:gemini-omni-1.2-flash';
     const mediaio=$('videoModel').value==='mediaio:minimax-h3';
     const resolution=$('videoResolution');
-    if(mediaio){$('clipDuration').value='5';resolution.value='480P';}
-    else if(resolution.value==='480P')resolution.value='1080P';
+    if(mediaio){$('clipDuration').value='15';resolution.value='768P';}
+    else if(resolution.value==='768P')resolution.value='1080P';
     resolution.disabled=mediaio;
-    $('chainContinuity').disabled=mediaio;
     if(flama||mediaio){
       if(!['16:9','9:16'].includes($('ratio').value))$('ratio').value=$('ratio').value==='3:4'?'9:16':'16:9';
       if(Number($('clipDuration').value)<3||Number($('clipDuration').value)>15)$('clipDuration').value='15';

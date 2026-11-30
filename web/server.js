@@ -12,7 +12,7 @@ const { MODEL: MODELSCOPE_IMAGE_MODEL, createModelscopeProvider } = require('./m
 const giz = require('./giz');
 const flama = require('./flama-video');
 const mediaio = require('./mediaio-video');
-const mediaioVideo = mediaio.createMediaioVideo({ getToken: () => (process.env.MEDIAIO_API_TOKEN || '').trim(), getClientSn: () => (process.env.MEDIAIO_CLIENT_SN || '').trim(), timeout: studioTimeout });
+const mediaioVideo = mediaio.createMediaioVideo({ getToken: () => (process.env.MEDIAIO_API_TOKEN || '').trim(), getClientSn: () => (process.env.MEDIAIO_CLIENT_SN || '').trim(), getUploadToken: () => (process.env.MEDIAIO_MCP_TOKEN || '').trim(), timeout: studioTimeout });
 const { IMAGE_MODEL: FLAMA_IMAGE_MODEL, createFlamaImage, imageMime } = require('./flama-image');
 const getFlamaKey = () => (process.env.FLAMA_API_KEY || process.env.AI_API_KEY || '').trim();
 const flamaVideo = flama.createFlamaVideo({ getKey: getFlamaKey, timeout: studioTimeout });
@@ -1377,7 +1377,7 @@ const NOVITA_IMAGE_MODELS = [
 ];
 VIDEO_MODELS.push(...NOVITA_VIDEO_MODELS);
 VIDEO_MODELS.push({ id: flama.VIDEO_MODEL, label: 'Gemini Omni 1.2 Flash — Flama' });
-VIDEO_MODELS.push({ id: mediaio.VIDEO_MODEL, label: 'MiniMax H3 — Media.io (5s, 480p, text-to-video)' });
+VIDEO_MODELS.push({ id: mediaio.VIDEO_MODEL, label: 'MiniMax H3 — Media.io (15s, 768p, image-to-video)' });
 const DEFAULT_VIDEO_MODEL = 'grok-video';
 // Video model selection is STANDALONE: the chosen model runs alone with no hidden
 // fallback chain. Selecting "Omni Flash" renders only with omni-flash; selecting
@@ -7929,7 +7929,15 @@ RULES:
 
           // ---- phase 2: finish a job submitted earlier ----
            if (MODEL === mediaio.VIDEO_MODEL) {
-             const result = pollTaskId ? await mediaioVideo.poll(pollTaskId) : await mediaioVideo.submit({ prompt, ratio });
+             let result;
+             if (pollTaskId) result = await mediaioVideo.poll(pollTaskId);
+             else {
+               const anchor = String(chainAnchor || imageUrl).trim();
+               if (!/^https:\/\//i.test(anchor)) return sendJson(res, 400, { error: 'Media.io image-to-video needs a hosted scene image. Generate the scene image first.' });
+               const image = await refImageBuffer(anchor);
+               if (!image?.length) return sendJson(res, 400, { error: 'Could not download the Media.io starting image. Regenerate or re-upload it before retrying.' });
+               result = await mediaioVideo.submit({ prompt, image });
+             }
              if (result.pending) return sendJson(res, 202, { ok: true, ...result, model: MODEL, scene: sceneN });
              if (!(await download(result.url, out))) return sendJson(res, 502, { error: 'Media.io clip download failed. No render was resubmitted.' });
            } else if (MODEL === flama.VIDEO_MODEL) {
@@ -8044,7 +8052,7 @@ RULES:
           }
           // Extract the final frame → host it as the chain anchor for the NEXT scene.
           let chainUrl = '';
-          if (MODEL !== mediaio.VIDEO_MODEL) try {
+          try {
             await extractLastFrame(out, anchorPng);
             chainUrl = await uploadVideoImage(anchorPng, MODEL) || '';
           } catch (e) { logLine(`flashloop video scene ${sceneN}: chain anchor extraction failed: ${e.message}`); }
@@ -8086,7 +8094,7 @@ RULES:
             '16:9': [1280, 720], '9:16': [720, 1280], '1:1': [1024, 1024],
             '4:3': [1024, 768], '3:4': [768, 1024]
           };
-           const flashScale = body.model === mediaio.VIDEO_MODEL ? 2 / 3 : normalizeVideoResolution(body.resolution) === '1080P' ? 1.5 : 1;
+           const flashScale = body.model === mediaio.VIDEO_MODEL ? (body.resolution === '480P' ? 2 / 3 : 768 / 720) : normalizeVideoResolution(body.resolution) === '1080P' ? 1.5 : 1;
           const [w, h] = (DIM_BY_RATIO[ratio] || [1280, 720]).map(d => Math.round(d * flashScale / 2) * 2);
           fs.mkdirSync(flashVideoDir,{recursive:true});
           const clipsDir = path.join(flashVideoDir, 'flash_clips');
