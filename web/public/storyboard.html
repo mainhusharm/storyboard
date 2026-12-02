@@ -628,6 +628,12 @@ async function init(){
   }
   for(const id of ['videoModel','ratio','clipDuration'])$(id).addEventListener('change',syncVideoOptions);
   $('script').oninput=()=>$('charcount').textContent=$('script').value.length+' chars';
+  const resetDraft=sessionStorage.getItem('sb_force_clean_draft');
+  if(resetDraft!==null){
+    sessionStorage.removeItem('sb_force_clean_draft');
+    for(const [id,value] of Object.entries(JSON.parse(resetDraft))){const el=$(id);if(!el)continue;if(el.type==='checkbox')el.checked=value;else if(!el.options||Array.from(el.options).some(o=>o.value===value))el.value=value;}
+    syncVideoOptions();$('script').oninput();
+  }
   await refresh();
   poll();setInterval(poll,2500);
   document.addEventListener('keydown',e=>{if(e.key==='Escape')closeModal()});
@@ -835,21 +841,40 @@ async function cancelJob(){
   try{ await api('/cancel',{method:'POST'}); }catch(e){}
   poll();
 }
-// Force-clear any stuck jobs on the server (reaps all non-idle state immediately).
+let RESETTING_WORKSPACE=false;
 async function forceClean(){
-  if(!confirm('Force-clear any stuck jobs? This will reset the pipeline state.')) return;
-  if(CLOUD_JOB){await SBStoryCloud.cancel(CLOUD_JOB.id);stopCloudWatch?.();CLOUD_JOB=null;localStorage.removeItem('sb_cloud_job');poll();return;}
+  if(RESETTING_WORKSPACE||!confirm('Reset this workspace to zero? This clears the current board and progress, but keeps your script and films in the Vault.'))return;
+  if(CLOUD_SUBMITTING){alert('The job is still being accepted. Wait for it to appear, then use Force Clean again.');return;}
+  RESETTING_WORKSPACE=true;
+  $('btnForceClean').disabled=true;
   try{
-    await api('/force-clean',{method:'POST'});
+    const draft=Object.fromEntries(['script','look','chatModel','style','imageModel','videoModel','ratio','videoResolution','duration','clipDuration','narrationMode','narrationEngine','voice','language','narrVolume','origVolume','consistency','chainContinuity'].map(id=>[id,$(id).type==='checkbox'?$(id).checked:$(id).value]));
+    const url=new URL(location.href);
+    const id=CLOUD_JOB?.id||url.searchParams.get('job')||localStorage.getItem('sb_cloud_job');
+    if(id){
+      const cloud=CLOUD_JOB||await SBStoryCloud.get(id).catch(e=>{if(e.statusCode===404)return null;throw e;});
+      if(SBStoryCloud.active(cloud))await SBStoryCloud.cancel(id);
+    }
+    USER_CANCELLED=true;
+    PHASE_ABORT?.abort('user-cancel');
+    if(!IS_VERCEL_CLIENT||!id){
+      const result=await api('/force-clean',{method:'POST',signal:AbortSignal.timeout(25000)});
+      if(!result.ok)throw new Error(result.error||'Server did not reset the workspace.');
+    }
+    stopCloudWatch?.();CLOUD_JOB=null;
+    CHARS=[];FRAMES=[];OFFLINE_BOARD=IS_VERCEL_CLIENT;
     LOCAL_BUSY=false;
-    alert('Pipeline state cleared. You can start a new job now.');
-  }catch(e){ alert('Force clean failed: '+e.message); }
-  poll();
+    resetStoryboardAssets();clearLocalLog();
+    for(const key of ['sb_cloud_job','sb_chars','sb_frames','sb_run_console'])localStorage.removeItem(key);
+    sessionStorage.setItem('sb_force_clean_draft',JSON.stringify(draft));
+    url.searchParams.delete('job');
+    location.replace(url.href);
+  }catch(e){RESETTING_WORKSPACE=false;$('btnForceClean').disabled=false;alert('Force clean failed: '+e.message);}
 }
 // If a task is running, ask the user before starting a new one — on confirm, cancel
 // the running task and wait for it to fully stop, then proceed.
 async function guardBusy(){
-  if(SUBMITTING) return false; // a run is already being submitted (double-click guard)
+  if(SUBMITTING||RESETTING_WORKSPACE) return false;
   if(CLOUD_JOB){if(SBStoryCloud.active(CLOUD_JOB)&&!confirm('This film is running in the cloud. Leave it running and open a new workspace?'))return false;stopCloudWatch?.();CLOUD_JOB=null;}
   if(LOCAL_BUSY){ // inline storyboard request already in flight
     if(!confirm('A task is currently running. Cancel it and start this new one?')) return false;
@@ -1348,11 +1373,11 @@ function watchCloudFilm(j){
   stopCloudWatch=SBStoryCloud.watch(j.id,async latest=>{CLOUD_JOB=latest;renderCloudFilm(latest);if(latest.board?.frames?.length){CHARS=latest.board.characters;FRAMES=latest.board.frames;OFFLINE_BOARD=true;localStorage.setItem('sb_chars',JSON.stringify(CHARS));localStorage.setItem('sb_frames',JSON.stringify(FRAMES));for(const f of FRAMES)if(f.clip_url){const urls=loadClipUrls();urls[f.frame]=f.clip_url;localStorage.setItem('sb_clip_urls',JSON.stringify(urls));}if(latest.result?.voiceUrls)localStorage.setItem('sb_voice_urls',JSON.stringify(latest.result.voiceUrls));await refresh({characters:CHARS,frames:FRAMES});}},e=>{$('phasetxt').textContent='Cloud film saved · reconnecting to progress…';});
 }
 async function queueCloudFilm(extra){
- if(SUBMITTING)return;SUBMITTING=true;CLOUD_SUBMITTING=true;
+ if(SUBMITTING||RESETTING_WORKSPACE)return;SUBMITTING=true;CLOUD_SUBMITTING=true;
  try{const body={...cloudFilmOptions(),...extra};const serialized=JSON.stringify(body);if(serialized!==cloudRequestBody){cloudRequestBody=serialized;cloudRequestKey=crypto.randomUUID();}const j=await SBStoryCloud.submit(body,cloudRequestKey);cloudRequestKey='';cloudRequestBody='';LOCAL_BUSY=false;watchCloudFilm(j);logLocal('Film saved in the cloud. It continues with your laptop off. Open Running tasks to follow every story.','ok');}
  catch(e){alert(e.message);}finally{SUBMITTING=false;CLOUD_SUBMITTING=false;}
 }
-async function restoreCloudFilm(){try{const id=new URLSearchParams(location.search).get('job')||localStorage.getItem('sb_cloud_job');if(id)watchCloudFilm(await SBStoryCloud.get(id));}catch(e){logLocal('Could not load saved cloud progress: '+e.message,'err');}}
+async function restoreCloudFilm(){try{const id=new URLSearchParams(location.search).get('job')||localStorage.getItem('sb_cloud_job');if(id){const j=await SBStoryCloud.get(id);if(!RESETTING_WORKSPACE)watchCloudFilm(j);}}catch(e){if(!RESETTING_WORKSPACE)logLocal('Could not load saved cloud progress: '+e.message,'err');}}
 
 init().then(restoreCloudFilm);
 </script>

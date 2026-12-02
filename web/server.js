@@ -5106,7 +5106,7 @@ async function cleanOutputs() {
   fs.mkdirSync(vb, { recursive: true });
 
   const movedFrames = [];
-  for (const pat of ['frame_*.png', 'char_*.png']) {
+  for (const pat of ['frame_*.png', 'char_*.png', 'chain_*.png']) {
     movedFrames.push(...moveMatches(storyPath('frames'), pat, fb));
   }
   const movedVideo = [];
@@ -6084,20 +6084,15 @@ const routeRequest = async (req, res) => {
     }
 
     if (p === '/api/force-clean' && req.method === 'POST') {
-      // Force-clear: request cancellation, then clear persistent storage and reset
-      // both job states. The cancel flag MUST stay set — clearing it here told
-      // in-flight work to keep going, and the job then saved its result *after*
-      // the cleanup, resurrecting the run the user had just cancelled.
-      reapStaleJob(true);
-      job.cancelRequested = true;   // stop in-flight work; do NOT reset to false
-      job.cancelling = true;
-      job.phase = 'idle';
-      job.sbJobId = null;
-      job.sbResult = null;
-      inflJob.phase = 'idle';
-      try { await clearStoryboardJob(req.user.id); } catch {}
-      logLine('force-clean: cancellation requested and all job state cleared');
-      return sendJson(res, 200, { ok: true, cleaned: true, cancelling: true });
+      await clearStoryboardJob(req.user.id);
+      if (!IS_VERCEL || storyboardScope.getStore()) {
+        releaseJob();
+        job.cancelRequested = true;
+        await cleanOutputs();
+        await Promise.all(['charsJson', 'framesJson'].map(key => fsp.rm(storyPath(key), { force: true })));
+        Object.assign(job, { total:0, done:0, ok:0, failed:[], log:[], startedAt:null, lastProgressAt:null });
+      }
+      return sendJson(res, 200, { ok: true, cleaned: true });
     }
 
     if (p === '/api/characters') {
