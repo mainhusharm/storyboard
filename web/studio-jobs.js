@@ -204,7 +204,7 @@ function createStudioJobs({ store, publish, execute, pollImage, now = Date.now, 
       }
       else if (op.kind==='image-poll') result = await pollImage(scene.imageTask);
       else if (op.kind==='image') result = await execute(claimed, '/api/flashloop/generate-i2i', {...base, model:input.imageModel,prompt:input.scenes[op.i].imagePrompt,refImageUrl:input.refImageUrl,referenceImages:input.referenceImages,modelscope:input.modelscope,trendName:input.trendName,tagline:input.tagline,slug:input.slug});
-      else if (op.kind==='video' || op.kind==='video-poll') result = await execute(claimed, '/api/flashloop/generate-video', {...base,scene:op.i+1,prompt:input.scenes[op.i].videoPrompt,imageUrl:scene.image,chainAnchor:op.anchor,pollTask:scene.task||''});
+      else if (op.kind==='video' || op.kind==='video-poll') result = await execute(claimed, '/api/flashloop/generate-video', {...base,scene:op.i+1,prompt:input.scenes[op.i].videoPrompt,imageUrl:scene.image,chainAnchor:op.anchor,pollTask:scene.task||'',referenceImages:input.referenceImages});
       else if (op.kind==='normalize') result = await execute(claimed, '/api/flashloop/combine', {...base,scenes:[op.i+1],clipUrls:[scene.clip],normalizeOnly:true});
       else result = await execute(claimed, '/api/flashloop/combine', {...base,scenes:claimed.scenes.map((_,i)=>i+1),clipUrls:claimed.scenes.map(s=>s.normalized),preNormalized:true,musicUrl:claimed.music||input.musicUrl,narrationUrl:claimed.voice});
       if (result.error && !result.pending) throw new Error(result.error);

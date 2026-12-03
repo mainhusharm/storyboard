@@ -59,6 +59,15 @@ test('H3 maps 960x1664 output to base portrait, preserves opening media, and mig
  assert.equal(giz.shape(video,{prompt:'Walk',chainAnchor:'https://x/chain'},media).referenceImages,undefined);
  assert.deepEqual(giz.options({[video]:{frames:737,steps:8,imageCheckpoint:'old'}})[video],{frames:481,steps:6});
 });
+test('H3 automatically attaches character identity references while retaining scene and chained opening images',()=>{
+ const references=['https://x/character.png'];
+ const settings={subjectReferenceImages:['https://x/manual.png']};
+ const input=giz.shape(video,{prompt:'Walk',image:'https://x/scene.png',references},settings);
+ assert.equal(input.image,'https://x/scene.png');
+ assert.deepEqual(input.subjectReferenceImages,['https://x/manual.png',...references]);
+ const chained=giz.shape(video,{prompt:'Walk',image:'https://x/scene.png',chainAnchor:'https://x/chain.png',references});
+ assert.equal(chained.image,'https://x/chain.png');assert.deepEqual(chained.subjectReferenceImages,references);
+});
 test('LTX provider prompts fit 2000 characters without changing saved scenes or other models',async()=>{
  const id='giz:ltx2-5-distilled',limit=giz.meta(id).input.properties.prompt.maxLength;
  assert.equal(limit,2000);

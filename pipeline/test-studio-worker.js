@@ -11,6 +11,7 @@ const mcpUrl='https://mcp.media.io/mcp', uploadUrl='https://fixture.test/signed-
 let mediaioSubmits=0;const mediaioPolls=new Map();
 const flamaEndpoint='https://ai.tryflama.com/v1/interactions';
 let flamaSubmits=0;const flamaPolls=new Map();
+let rejectClipHosting=false;
 let root,handler,server,base,alice,bob,video,jobId;const messages=[],external=[],hosted=new Map();const nativeFetch=global.fetch;
 const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a3XcAAAAASUVORK5CYII=','base64');
 const body={requestKey:'offline-worker-key-1234',source:'sjinn',title:'Closed laptop test',model:'wan3.0-video-prime',imageModel:'aqua:qwen-image-3.0-pro',ratio:'16:9',resolution:'720P',duration:5,chained:true,scenes:[{imagePrompt:'A landscape',videoPrompt:'Camera moves slowly'}]};
@@ -20,13 +21,20 @@ async function signup(email){return (await request('/api/auth/signup',null,{meth
 before(async()=>{
  root=await fs.mkdtemp(path.join(os.tmpdir(),'studio-worker-'));process.env.STORYBOARD_DATA_DIR=root;delete process.env.VERCEL;delete process.env.DATABASE_URL;
   process.env.SESSION_SECRET='offline-studio-worker-secret';process.env.AQUA_API_KEY='offline-key';process.env.NOVITA_API_KEY='offline-key';process.env.NOVITA_BASE_URL='https://novita.test';process.env.PAXSENIX_API_KEY='offline-key';
-  process.env.FLAMA_API_KEY='offline-flama-key';
   process.env.MEDIAIO_API_TOKEN='offline-mediaio-token';process.env.MEDIAIO_CLIENT_SN='offline-client-sn';process.env.MEDIAIO_MCP_TOKEN='offline-oauth-token';
+   process.env.FLAMA_API_KEY='offline-flama-key';
+   process.env.GIZ_API_KEY='offline-giz-key';
  const ffmpeg=require('ffmpeg-static');const mp4=path.join(root,'fixture.mp4');execFileSync(ffmpeg,['-y','-f','lavfi','-i','color=c=blue:s=64x64:d=0.4','-c:v','libx264','-pix_fmt','yuv420p',mp4],{stdio:'ignore'});video=await fs.readFile(mp4);
  require('../web/studio-queue').publish=async(m,delay)=>{messages.push({m,delay});};
  handler=require('../web/server');await listen();alice=await signup('alice@worker.test');bob=await signup('bob@worker.test');assert.ok(alice.token&&bob.token);
- global.fetch=async(url,options={})=>{
-   const u=String(url);external.push({url:u,method:options.method,body:typeof options.body==='string'?options.body:undefined});
+  global.fetch=async(url,options={})=>{
+    const u=String(url);external.push({url:u,method:options.method,body:typeof options.body==='string'?options.body:undefined});
+    if(u==='https://www.giz.ai/api/tools/model.run')return Response.json({id:'saved-giz-video'},{status:201});
+    if(u==='https://www.giz.ai/api/tools/job.get')return Response.json({status:'completed',result:{output:'https://fixture.test/video.mp4'}});
+    if(rejectClipHosting&&(u==='https://catbox.moe/user/api.php'||u.includes('uguu.se'))){
+      const file=options.body?.get('fileToUpload')||options.body?.get('files[]');
+      if(file?.name?.endsWith('.mp4'))return new Response('offline clip hosting failure',{status:503});
+    }
    if(u===mcpUrl){
     assert.equal(options.headers.Authorization,'Bearer offline-oauth-token');
     const {id,method,params}=JSON.parse(options.body);
@@ -115,6 +123,27 @@ test('Omni Flash submits asynchronously and resumes its original task through th
 test('cloud queue trigger and studio UI cannot depend on browser orchestration',async()=>{
  const config=JSON.parse(await fs.readFile(path.join(__dirname,'../vercel.json'),'utf8'));assert.equal(config.functions['api/studio-worker.js'].experimentalTriggers[0].topic,'studio-generation');
  const ui=await fs.readFile(path.join(__dirname,'../web/public/flashloop-studio.html'),'utf8');const makeVideo=ui.slice(ui.indexOf("$('btnMakeVideo').onclick"));assert.match(makeVideo,/queueStudioJob/);assert.match(ui,/\/api\/studio-jobs/);assert.doesNotMatch(makeVideo,/\/api\/flashloop\/(generate-video|combine|generate-i2i)/);assert.match(ui,/restoreStudioJobs\(\)/);
+});
+test('completed video survives clip hosting failure using its original provider URL without a paid replay',async()=>{
+ const offset=external.length;
+ const start=await request('/api/studio-jobs',alice,{method:'POST',body:JSON.stringify({kind:'storyboard',mode:'videos',requestKey:'clip-host-fallback-1234',videoModel:'omni-flash',narrationMode:'prompt',framesData:[{frame:1,animation_prompt:'A quiet lake',generated_image_url:'https://fixture.test/image.png'}]})});
+ assert.equal(start.status,202);const {job}=await start.json();
+ rejectClipHosting=true;
+ try{let steps=0;while(messages.length){await handler.processStudioJob(messages.shift().m);assert.ok(++steps<10);}}
+ finally{rejectClipHosting=false;}
+ const saved=await handler.__internal.studioJobs.get(alice.user,job.id);
+ assert.equal(saved.status,'completed',JSON.stringify(saved));assert.equal(saved.scenes[0].clip_url,'https://fixture.test/video.mp4');
+ assert.equal(external.slice(offset).filter(r=>r.url.startsWith('https://api.paxsenix.org/ai-video/')).length,1);
+});
+test('Giz Storyboard automatically supplies character references and retains completed clip when rehosting fails',async()=>{
+ const offset=external.length;
+ const start=await request('/api/studio-jobs',alice,{method:'POST',body:JSON.stringify({kind:'storyboard',mode:'videos',requestKey:'giz-auto-ref-fallback-1234',videoModel:'giz:minimax-h3-turbo',style:'cinematic',consistency:true,narrationMode:'prompt',characters:[{id:'A',reference_style:'cinematic',reference_image_url:'https://fixture.test/character.png'}],framesData:[{frame:1,characters_present:['A'],animation_prompt:'A walks',generated_image_url:'https://fixture.test/image.png'}]})});
+ assert.equal(start.status,202);const {job}=await start.json();rejectClipHosting=true;
+ try{let steps=0;while(messages.length){await handler.processStudioJob(messages.shift().m);assert.ok(++steps<10);}}finally{rejectClipHosting=false;}
+ const saved=await handler.__internal.studioJobs.get(alice.user,job.id);assert.equal(saved.status,'completed',JSON.stringify(saved));
+ assert.equal(saved.scenes[0].clip_url,'https://fixture.test/video.mp4');
+ const submits=external.slice(offset).filter(r=>r.url==='https://www.giz.ai/api/tools/model.run');assert.equal(submits.length,1);
+ const input=JSON.parse(submits[0].body).input;assert.equal(input.image,'https://fixture.test/image.png');assert.deepEqual(input.subjectReferenceImages,['https://fixture.test/character.png']);
 });
 
 test('Flama renders through saved Storyboard, Flashloop and SJinn jobs without resubmitting on a transient poll error',async()=>{

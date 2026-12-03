@@ -7912,13 +7912,17 @@ RULES:
       const novDur = isNov ? novitaDurationFor(MODEL, Number(bodyDuration) || 8) : 0;
       const out = path.join(flashVideoDir, `flash_scene_${String(sceneN).padStart(2, '0')}.mp4`);
       const anchorPng = path.join(flashFramesDir, `flash_chain_${String(sceneN).padStart(2, '0')}.png`);
-      if(!pollTaskId&&isGiz(MODEL,'video'))giz.shape(MODEL,{prompt,ratio,duration:Number(bodyDuration)||8,image:String(chainAnchor||imageUrl||'')||undefined},body.giz?.[MODEL]||{});
+      const characterReferences=worker?.source==='storyboard'&&body.consistency!==false
+        ? (body.characters||[]).filter(c=>(body.framesData?.[0]?.characters_present||[]).includes(c.id)&&c.reference_style===body.style).map(c=>c.reference_image_url).filter(Boolean)
+        : (body.referenceImages||[]);
+      if(!pollTaskId&&isGiz(MODEL,'video'))giz.shape(MODEL,{prompt,ratio,duration:Number(bodyDuration)||8,image:imageUrl||undefined,chainAnchor:chainAnchor||undefined,references:characterReferences},body.giz?.[MODEL]||{});
       // Credit gate on the SUBMIT only — polling the same job must not charge twice.
       if (!pollTaskId && !(await requireCredits(req, res, CREDIT_COSTS.flashloopVideo, 'flashloop video'))) return;
       return (async () => {
         try {
           fs.mkdirSync(flashVideoDir, { recursive: true });
           fs.mkdirSync(flashFramesDir, { recursive: true });
+          let providerClipUrl = '';
 
           // ---- phase 2: finish a job submitted earlier ----
            if (MODEL === mediaio.VIDEO_MODEL) {
@@ -7931,8 +7935,9 @@ RULES:
                if (!image?.length) return sendJson(res, 400, { error: 'Could not download the Media.io starting image. Regenerate or re-upload it before retrying.' });
                result = await mediaioVideo.submit({ prompt, image });
              }
-             if (result.pending) return sendJson(res, 202, { ok: true, ...result, model: MODEL, scene: sceneN });
-             if (!(await download(result.url, out))) return sendJson(res, 502, { error: 'Media.io clip download failed. No render was resubmitted.' });
+              if (result.pending) return sendJson(res, 202, { ok: true, ...result, model: MODEL, scene: sceneN });
+              providerClipUrl = result.url || '';
+              if (!(await download(result.url, out))) return sendJson(res, 502, { error: 'Media.io clip download failed. No render was resubmitted.' });
            } else if (MODEL === flama.VIDEO_MODEL) {
              let result;
              if (pollTaskId) result = await flamaVideo.poll(pollTaskId);
@@ -7950,8 +7955,9 @@ RULES:
                result = await flamaVideo.submit({ prompt, ratio, resolution, duration: bodyDuration, image });
              }
              if (result.failed) return sendJson(res, 502, { error: result.error });
-             if (result.pending) return sendJson(res, 202, { ok: true, ...result, model: MODEL, scene: sceneN });
-             if (result.bytes) await fsp.writeFile(out, result.bytes);
+              if (result.pending) return sendJson(res, 202, { ok: true, ...result, model: MODEL, scene: sceneN });
+              providerClipUrl = result.url || '';
+              if (result.bytes) await fsp.writeFile(out, result.bytes);
              else if (!(await download(result.url, out))) return sendJson(res, 502, { error: 'Flama clip download failed. No render was resubmitted.' });
            } else if (pollTaskId) {
             logLine(`flashloop video scene ${sceneN}: polling novita job for ${MODEL}…`);
@@ -7962,11 +7968,12 @@ RULES:
               if (!status.url) return sendJson(res,202,{ok:true,pending:true,task:pollTaskId});
               url=status.url;
             } else url = String(pollTaskId).startsWith(giz.PREFIX) ? await gizProvider.wait(pollTaskId,4) : await novitaWait(pollTaskId, IS_VERCEL ? 4 : 25, logLine);
-            if (!url) return sendJson(res, 504, { error: `${MODEL} render still running or failed — try this scene again`, pending: true, task: pollTaskId });
+             if (!url) return sendJson(res, 504, { error: `${MODEL} render still running or failed — try this scene again`, pending: true, task: pollTaskId });
+             providerClipUrl = url;
             if (!(await download(url, out))) return sendJson(res, 500, { error: 'clip download failed' });
           } else {
             if(isGiz(MODEL,'video')) {
-               const task=await gizProvider.submit(MODEL,{prompt,ratio,duration:Number(bodyDuration)||8,image:imageUrl||undefined,chainAnchor:chainAnchor||undefined});
+               const task=await gizProvider.submit(MODEL,{prompt,ratio,duration:Number(bodyDuration)||8,image:imageUrl||undefined,chainAnchor:chainAnchor||undefined,references:characterReferences});
               return sendJson(res,202,{ok:true,pending:true,task,model:MODEL,scene:sceneN});
             }
             // ---- phase 1: submit (and, off-Vercel, wait as before) ----
@@ -8043,6 +8050,17 @@ RULES:
             if (!ok) { logLine(`flashloop video scene ${sceneN}: i2v failed — retrying as text-to-video`); ok = await attempt(false); }
             if (!ok) return sendJson(res, 500, { error: `${MODEL} failed for scene ${sceneN}` });
           }
+          // Save essential media before spending the remaining budget on a chain anchor.
+          let clipUrl = '';
+          try { clipUrl = await uploadVideoClip(out, logLine); }
+          catch (e) {
+            if (/^https:\/\//i.test(providerClipUrl)) {
+              clipUrl = providerClipUrl;
+              logLine(`flashloop video scene ${sceneN}: clip re-host failed (${e.message}); retaining completed provider URL. No render resubmitted.`);
+            } else if (worker) throw Error(`Rendered clip could not be saved: ${e.message}. No render was resubmitted.`);
+            else logLine(`flashloop video scene ${sceneN}: clip upload failed (${e.message}) - local combine fallback only`);
+          }
+          if(worker&&!/^https:\/\//i.test(clipUrl))throw Error('Rendered clip has no downloadable HTTPS URL. No render was resubmitted.');
           // Extract the final frame → host it as the chain anchor for the NEXT scene.
           let chainUrl = '';
           try {
@@ -8052,9 +8070,6 @@ RULES:
           // Vercel invocations do not share /tmp. Upload the finished clip so the
           // later combine request can fetch it even when it lands on another
           // serverless instance.
-          let clipUrl = '';
-          try { clipUrl = await uploadVideoClip(out, logLine); }
-          catch (e) { logLine(`flashloop video scene ${sceneN}: clip upload failed (${e.message}) — local combine fallback only`); }
           logLine(`flashloop video scene ${sceneN}: DONE`);
           return sendJson(res, 200, { ok: true, scene: sceneN, video_path: '/video/' + path.relative(path.join(ROOT,'video'),out).replace(/\\/g,'/'), clip_url: clipUrl, chain_image_url: chainUrl });
         } catch (e) {

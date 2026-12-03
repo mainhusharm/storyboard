@@ -81,6 +81,8 @@ function shape(id,{prompt,text,ratio='16:9',duration=8,references=[],image,chain
    if(id==='giz:krea-2'&&input.workflow==='edit'&&input.referenceImages?.length>2)throw fail('KREA edit accepts one or two references. Select GPT Image Lite to preserve more references; none were dropped.');
  }
   if(m.kind==='video'){
+   if(id===H3&&references.length)input.subjectReferenceImages=[...new Set([...(input.subjectReferenceImages||[]),...references])];
+   if(id===LTX&&input.generateImage&&references.length)input.referenceImages=[...new Set([...(input.referenceImages||[]),...references])];
    if(id==='giz:ltx2-5-distilled'){
     if(input.workflow===undefined)input.workflow='standard';
     if(input.autoDuration===undefined)input.autoDuration=false;
