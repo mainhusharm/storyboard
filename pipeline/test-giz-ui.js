@@ -15,8 +15,14 @@ test('Giz model discovery, advanced controls and selections work across all stud
  for(const route of ['/storyboard','/flashloop-studio?source=flashloop','/flashloop-studio?source=sjinn','/generations']){
   const page=await browser.newPage();page.on('pageerror',e=>errors.push(e.message));await page.setCookie({name:'sb_session',value:user.token,url:base,httpOnly:true});await page.goto(base+route,{waitUntil:'networkidle0'});const studio=route.startsWith('/flashloop');const image=studio?'i2iModel':'imageModel',video=studio?'mvModel':'videoModel';
   await page.waitForFunction(id=>[...document.getElementById(id).options].some(o=>o.value==='giz:krea-2'),{},image);await page.select('#'+image,'giz:krea-2');await page.select('#'+video,'giz:minimax-h3-turbo');
-  assert.equal(await page.$eval('[data-giz-field="steps"]',e=>e.value),'8',route);
-  assert.equal(await page.$$eval('[data-giz-field="upscale"]',els=>els.at(-1).value),'true',route);
+   assert.equal(await page.$eval('[data-giz-field="steps"]',e=>e.value),'6',route);
+   assert.equal(await page.$$eval('[data-giz-field="upscale"]',els=>els.at(-1).value),'true',route);
+   assert.equal(await page.$eval('[data-giz-field="resolution"] option[value="480x832"]',e=>e.textContent),'960p portrait (960×1664)',route);
+   assert.equal(await page.$eval('[data-giz-field="frames"] option[value="481"]',e=>e.textContent),'20.0 sec · 481 frames',route);
+   assert.equal(await page.$eval('[data-giz-field="audioMode"]',e=>e.value),'text',route);
+   assert.ok(await page.$('input[type="file"][aria-label="Upload first frame"]'),route);
+   await page.select('[data-giz-field="resolution"]','480x832');await page.select('[data-giz-field="frames"]','481');
+   assert.deepEqual(await page.evaluate(()=>SBGiz.videoSettings(8)),{duration:20,size:'960×1664'},route);
   await page.select('#'+video,'giz:ltx2-5-distilled');
 
   // Spoken narration and soundtrack pickers: the native narration dropdown hosts Giz

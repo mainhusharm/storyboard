@@ -98,12 +98,13 @@ function validateInput(body) {
     const text=(v,n)=>String(v||'').slice(0,n);
     if (!text(body.idea,30000).trim() && !text(body.name||body.slug,160).trim()) throw fail('Describe your scene or select a trend.');
     const duration=Number(body.duration)>0?Number(body.duration):15;
-    const sceneLength=duration<=5?30:([1,2,3,4,5,8,10,15,20,25,30].includes(Number(body.sceneLength))?Number(body.sceneLength):8);
+    const videoModel=giz.meta(body.videoModel)?.kind==='video'?body.videoModel:undefined;
+    const sceneLength=giz.sceneLengthFor(duration,body.sceneLength,videoModel);
     const totalScenes=duration<=5?1:Math.max(2,Math.round((duration>=30?120:60)/sceneLength));
     return {kind,source:body.source==='sjinn'?'sjinn':'flashloop',title:text(body.title||body.name||body.idea,160)||'Studio script',
       name:text(body.name,160),slug:text(body.slug,200),idea:text(body.idea,30000),tagline:text(body.tagline,1000),trendThumbnail:text(body.trendThumbnail,3000),
       ratio:['9:16','16:9','1:1','4:3','3:4'].includes(body.ratio)?body.ratio:'9:16',model:text(body.model,100)||'logfare:auto',
-      duration,sceneLength,totalScenes,references:(Array.isArray(body.references)?body.references:[]).slice(0,10).map(r=>({name:text(r.name,100),description:text(r.description,4000),imageUrl:text(r.imageUrl,3000)})),scenes:Array.from({length:totalScenes},()=>({}))};
+      duration,sceneLength,videoModel,totalScenes,references:(Array.isArray(body.references)?body.references:[]).slice(0,10).map(r=>({name:text(r.name,100),description:text(r.description,4000),imageUrl:text(r.imageUrl,3000)})),scenes:Array.from({length:totalScenes},()=>({}))};
   }
   if (!Array.isArray(body.scenes) || !body.scenes.length || body.scenes.length > 60) throw fail('Supply 1–60 scenes.');
   const text = (v, max) => String(v || '').slice(0, max);
@@ -111,12 +112,13 @@ function validateInput(body) {
   const scenes = body.scenes.map(s => ({ imagePrompt: text(s.imagePrompt, 24000), videoPrompt: text(s.videoPrompt, 24000), imageUrl: media(s.imageUrl) }));
   const model = text(body.model, 100);
   const isMediaio = kind==='film' && model===mediaio.VIDEO_MODEL;
-  if (scenes.some(s => (kind==='film' && !s.videoPrompt.trim()) || (!s.imageUrl && !s.imagePrompt.trim()))) throw fail('Each scene needs a video prompt and an image or image prompt.');
   const isFlama = kind==='film' && model===flama.VIDEO_MODEL;
   if (kind==='film' && !isMediaio && !isFlama && !['omni-flash','wan3.0-video-prime','wan3.0-video','wan2.7-t2v','wan2.1-t2v-turbo','wan2.1-t2v-plus','wan2.7-i2v','wan2.1-i2v-turbo','wan2.1-i2v-plus'].includes(model)&&giz.meta(model)?.kind!=='video') throw fail('Unsupported video model.');
   if(body.musicModel&&giz.meta(body.musicModel)?.kind!=='music')throw fail('Unsupported music model.');
   if(body.narrationEngine&&giz.meta(body.narrationEngine)?.kind!=='speech')throw fail('Studio spoken narration needs a supported Giz speech model.');
   const gizOptions=giz.options(body.giz||{});
+  const gizVideo=kind==='film'&&giz.meta(model)?.kind==='video';
+  if (scenes.some(s => (kind==='film' && !s.videoPrompt.trim()) || (!s.imageUrl && !s.imagePrompt.trim() && !(gizVideo&&giz.usesVideoOpening(gizOptions[model]))))) throw fail('Each scene needs a video prompt and an image, image prompt or configured opening media.');
   if(kind==='film'&&body.musicModel)giz.shape(body.musicModel,{},gizOptions[body.musicModel]);
   if(kind==='film'&&body.narrationEngine)giz.shape(body.narrationEngine,{},gizOptions[body.narrationEngine]);
   if(String(body.imageModel||'').startsWith('giz:')&&giz.meta(body.imageModel)?.kind!=='image')throw fail('Unsupported Giz image model.');
@@ -128,7 +130,7 @@ function validateInput(body) {
   return { story, kind, scenes, source: body.source === 'sjinn' ? 'sjinn' : 'flashloop', title: text(body.title,160) || 'Finished film', model,
     giz:gizOptions,musicModel:body.musicModel||'',musicUrl:media(body.musicUrl),musicVolume:Math.max(0,Math.min(1,Number(body.musicVolume??0.15))),narrationEngine:body.narrationEngine||'',
     imageModel: text(body.imageModel,100) || 'seedream-5', ratio: isMediaio ? mediaio.ratioFor(body.ratio || '9:16') : isFlama ? flama.ratioFor(body.ratio || '9:16') : ['9:16','16:9','1:1','4:3','3:4'].includes(body.ratio) ? body.ratio : '9:16',
-    resolution: isMediaio ? mediaio.RESOLUTION : body.resolution === '1080P' || (isFlama && !body.resolution) ? '1080P' : '720P', duration: isMediaio ? mediaio.DURATION : isFlama ? flama.durationFor(body.duration) : Math.max(1,Math.min(30,Number(body.duration)||8)), chained: body.chained !== false,
+    resolution: isMediaio ? mediaio.RESOLUTION : body.resolution === '1080P' || (isFlama && !body.resolution) ? '1080P' : '720P', duration: isMediaio ? mediaio.DURATION : isFlama ? flama.durationFor(body.duration) : gizVideo ? giz.videoDuration(model,body.duration,gizOptions[model]) : Math.max(1,Math.min(30,Number(body.duration)||8)), chained: body.chained !== false,
     refImageUrl: media(body.refImageUrl), referenceImages: (Array.isArray(body.referenceImages) ? body.referenceImages : []).slice(0,10).map(media),
     modelscope: body.modelscope && typeof body.modelscope === 'object' ? copy(body.modelscope) : undefined,
     trendName: text(body.trendName,160), tagline: text(body.tagline,1000), slug:text(body.slug,200), sceneIndex:Math.max(0,Number(body.sceneIndex)||0) };
@@ -138,7 +140,7 @@ function publicJob(j) {
   return { id:j.id, kind:j.input.kind||'film', source:j.input.source, title:j.input.title, status:j.status, createdAt:j.createdAt, updatedAt:j.updatedAt,
     sceneCount:j.scenes.length, completedScenes:j.scenes.filter(s => j.input.kind==='prompt'?s.draft:j.input.kind==='image'?s.image:s.clip).length, message:j.message, error:j.error,
     scenes:j.scenes.map((s,i) => ({ scene:i+1, imageUrl:s.image, clip_url:s.clip, chain_image_url:s.chain, status:s.stage })),
-    options:{giz:j.input.giz,musicModel:j.input.musicModel,musicVolume:j.input.musicVolume,narrationEngine:j.input.narrationEngine,model:j.input.model,imageModel:j.input.imageModel,...(j.input.model===flama.VIDEO_MODEL?{ratio:j.input.ratio,resolution:j.input.resolution}:{})},result:j.result, script:j.input.kind==='film'?{scenes:j.input.scenes,title:j.input.title,sceneLength:j.input.duration}:j.input.kind==='image'?j.input.story:undefined, logs:j.logs, background:true };
+     options:{giz:j.input.giz,musicModel:j.input.musicModel,musicVolume:j.input.musicVolume,narrationEngine:j.input.narrationEngine,model:j.input.model,imageModel:j.input.imageModel,...(j.input.model===flama.VIDEO_MODEL||giz.meta(j.input.model)?.kind==='video'?{ratio:j.input.ratio,resolution:j.input.resolution}:{})},result:j.result, script:j.input.kind==='film'?{scenes:j.input.scenes,title:j.input.title,sceneLength:j.input.duration}:j.input.kind==='image'?j.input.story:undefined, logs:j.logs, background:true };
 }
 function createStudioJobs({ store, publish, execute, pollImage, now = Date.now, leaseMs = 330000 }) {
   const note = (j, message) => { j.message = message; j.logs.push(message); j.logs = j.logs.slice(-120); };
@@ -165,7 +167,8 @@ function createStudioJobs({ store, publish, execute, pollImage, now = Date.now, 
     }
     const s = j.scenes[i];
     const anchor = j.input.chained && i > 0 ? j.scenes[i-1].chain : '';
-    const kind = s.task ? 'video-poll' : (s.imageTask ? 'image-poll' : (!s.image && !anchor ? 'image' : 'video'));
+    const hasOpening = s.image || anchor || (giz.meta(j.input.model)?.kind==='video'&&giz.usesVideoOpening(j.input.giz?.[j.input.model]));
+    const kind = s.task ? 'video-poll' : (s.imageTask ? 'image-poll' : (!hasOpening ? 'image' : 'video'));
     return {kind,i,anchor,key:kind+':'+i};
   }
   async function process(message) {

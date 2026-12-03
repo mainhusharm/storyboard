@@ -29,7 +29,7 @@ test('basic image and video use exact generate tool contracts with selected IDs 
  assert.equal(await provider.submit(image,{prompt:'Keep her face',ratio:'4:3',references:['https://x/ref.png']}),'giz:task:original-job');
  assert.deepEqual(calls[0],{url:'https://www.giz.ai/api/tools/generateImage',body:{model:'krea-2',prompt:'Keep her face',aspectRatio:'4:3',references:['https://x/ref.png']}});
  await provider.submit(video,{prompt:'Walk',ratio:'9:16',duration:8,image:'https://x/chain.png'});
-   assert.deepEqual(calls[1],{url:'https://www.giz.ai/api/tools/model.run',body:{model:'minimax-h3-turbo',input:{prompt:'Walk',h3Mode:'fl2va',steps:8,upscale:true,frames:192,resolution:'576x1024',image:'https://x/chain.png',generateImage:false}}});
+    assert.deepEqual(calls[1],{url:'https://www.giz.ai/api/tools/model.run',body:{model:'minimax-h3-turbo',input:{prompt:'Walk',h3Mode:'fl2va',steps:6,upscale:true,frames:192,resolution:'480x832',image:'https://x/chain.png',generateImage:false}}});
    await provider.submit('giz:ltx2-5-distilled',{prompt:'Walk',ratio:'9:16',duration:20,image:'https://x/chain.png'});
    assert.deepEqual(calls[2],{url:'https://www.giz.ai/api/tools/model.run',body:{model:'ltx2-5-distilled',input:{prompt:'Walk',workflow:'standard',autoDuration:false,renderMode:'quality',decoder:'fidelity',frames:481,resolution:'448x832',image:'https://x/chain.png',generateImage:false}}});
 });
@@ -40,9 +40,24 @@ test('model.run keeps exact native fields, variant count, masks, keyframes and e
  await provider.submit('giz:gpt-image-2-lite',{prompt:'Edit',references:['https://x/person']},{n:5,quality:'low',output_format:'webp'});
  assert.deepEqual(calls[1].body,{model:'gpt-image-2-lite',input:{n:5,quality:'low',output_format:'webp',prompt:'Edit',size:'1536x1024',image:['https://x/person']}});
  const native={workflow:'inpainting',resolution:'1920x1088',frames:241,autoDuration:false,generateImage:true,imageEnd:'https://x/end',injectedFrames:['https://x/key'],injectedFramePositions:'49',video:'https://x/video',controlVideo:'https://x/control',videoMask:'https://x/mask',controlPreset:'DVG',audio:'https://x/audio',audioMode:'soundtrack',renderMode:'quality',decoder:'fidelity',steps:8,seed:-1,negative:'blur',inputVideoStrength:0.8};
- await provider.submit('giz:ltx2-5-distilled',{prompt:'Action',image:'https://x/chain'},native);
+  await provider.submit('giz:ltx2-5-distilled',{prompt:'Action',chainAnchor:'https://x/chain'},native);
  assert.deepEqual(calls[2].body,{model:'ltx2-5-distilled',input:{...native,generateImage:false,prompt:'Action',image:'https://x/chain'}});
  assert.ok(calls.every(c=>c.url.endsWith('/model.run')));
+});
+test('H3 maps 960x1664 output to base portrait, preserves opening media, and migrates retired controls',()=>{
+ const media={referenceImages:['https://x/ref'],imageEnd:'https://x/end',injectedFrames:['https://x/key'],generateImage:true,frames:481,steps:6};
+ const input=giz.shape(video,{prompt:'Walk',ratio:'9:16',duration:8,image:'https://x/scene'},media);
+ assert.equal(giz.videoDuration(video,8,media),20);
+ assert.equal(giz.sceneLengthFor(15,10.1,video),10.1);
+ assert.equal(giz.sceneLengthFor(5,20,video),20);
+ assert.equal(giz.sceneLengthFor(15,7),8);
+ assert.equal(input.resolution,'480x832');assert.equal(input.upscale,true);assert.equal(input.frames,481);assert.equal(input.steps,6);
+ assert.equal(input.image,undefined);assert.equal(input.generateImage,true);assert.deepEqual(input.referenceImages,media.referenceImages);
+ assert.equal(input.imageEnd,media.imageEnd);assert.deepEqual(input.injectedFrames,media.injectedFrames);
+ const explicit=giz.shape(video,{prompt:'Walk',image:'https://x/scene'},{image:'https://x/explicit'});
+ assert.equal(explicit.image,'https://x/explicit');
+ assert.equal(giz.shape(video,{prompt:'Walk',chainAnchor:'https://x/chain'},media).referenceImages,undefined);
+ assert.deepEqual(giz.options({[video]:{frames:737,steps:8,imageCheckpoint:'old'}})[video],{frames:481,steps:6});
 });
 test('LTX provider prompts fit 2000 characters without changing saved scenes or other models',async()=>{
  const id='giz:ltx2-5-distilled',limit=giz.meta(id).input.properties.prompt.maxLength;

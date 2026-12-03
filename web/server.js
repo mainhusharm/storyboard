@@ -1011,23 +1011,21 @@ ${concept ? concept + ' ' : ''}Scene: ${randomVisualVariation()}. Use the suppli
 // the explicit 30s total option — a 30s scene length on a 1 min / 2 min total
 // is 2 / 4 scenes (60s / 120s), never one prompt. Tying the single-prompt lock
 // to the scene length made "~2 min" come back as one 30s prompt forever.
-const FLASHLOOP_SCENE_LENGTHS = [1, 2, 3, 4, 5, 8, 10, 15, 20, 25, 30];
-function flashloopScenePlan(sceneDuration, sceneLength) {
+function flashloopScenePlan(sceneDuration, sceneLength, videoModel) {
   const rawDur = Number(sceneDuration);
   const durMode = Number.isFinite(rawDur) && rawDur > 0 ? rawDur : 15; // 5 = 30s, 15 = ~64s, 30 = ~120s
-  let perScene = FLASHLOOP_SCENE_LENGTHS.includes(Number(sceneLength)) ? Number(sceneLength) : 8;
+  const perScene = giz.sceneLengthFor(durMode, sceneLength, videoModel);
   const singlePrompt = durMode <= 5;
-  if (singlePrompt) perScene = 30;
   const targetTotal = singlePrompt ? 30 : (durMode >= 30 ? 120 : 60);
   const sceneCount = singlePrompt ? 1 : Math.max(2, Math.round(targetTotal / perScene));
   return { durMode, perScene, singlePrompt, sceneCount, totalSec: perScene * sceneCount };
 }
 
-async function generateFlashloopScript(effectName, tagline, userIdea, sceneDuration, ratio, model = 'gpt-5.5', references = [], trendThumbnail = '', sceneLength = 8, mode = 'concept', slug = '', template = null) {
+async function generateFlashloopScript(effectName, tagline, userIdea, sceneDuration, ratio, model = 'gpt-5.5', references = [], trendThumbnail = '', sceneLength = 8, mode = 'concept', slug = '', template = null, videoModel) {
 // Scenes are sized to the RENDER engine: Make Video renders each scene with
 // omni-flash (~8s clips) by default, but the user can pick another per-scene
 // length (5s/8s/10s/15s/30s). Total stays on target: 1 min → ~64s, 2 min → ~120s.
-const { durMode, perScene, sceneCount, totalSec } = flashloopScenePlan(sceneDuration, sceneLength);
+const { durMode, perScene, sceneCount, totalSec } = flashloopScenePlan(sceneDuration, sceneLength, videoModel);
 logLine(`flashloop script: mode ${durMode} -> ${sceneCount} scene(s) x ${perScene}s (${totalSec}s total)`);
   const cleanRefs = cleanFlashloopRefs(references);
   const refBlock = formatFlashloopRefs(cleanRefs);
@@ -4233,7 +4231,7 @@ async function generateVideos(frames, ratio, videoModel = DEFAULT_VIDEO_MODEL, c
     }
     const img = novitaNoImage ? null : (anchorImg || await resolveVideoImage(f, model0));
     if(isGiz(model0,'video')) {
-      const task=await gizProvider.submit(model0,{prompt:basePrompt,ratio,duration:f.duration_sec,image:img});
+       const task=await gizProvider.submit(model0,{prompt:basePrompt,ratio,duration:f.duration_sec,image:img,chainAnchor:anchorImg});
       const url=await gizProvider.wait(task,25);
       if(!await download(url,videoFile(f.frame)))throw Object.assign(Error('Giz clip download failed; no resubmission.'),{terminal:true});
       return true;
@@ -7534,7 +7532,7 @@ const { slug = '', name = '', tagline = '', idea = '', duration, sceneDuration, 
       // ignored and every run fell back to the ~64s default. Accept either.
       // sceneLength is the PER-SCENE seconds (5/8/10/15/30); the scene count adapts.
         const mode = Number(sceneDuration ?? duration) || 15;
-const perScene = flashloopScenePlan(mode, sceneLength).perScene;
+        const perScene = flashloopScenePlan(mode, sceneLength, body?.videoModel).perScene;
         // Reuse verified cached examples; never spend this script worker's budget
         // on scraping, frame downloads or extra template/vision LLM requests.
         let trendTpl = null;
@@ -7545,7 +7543,7 @@ const perScene = flashloopScenePlan(mode, sceneLength).perScene;
             thumbnail: String(trendThumbnail || ''), concept: resolveTrendConcept(String(slug || ''), effectName, ''), cacheOnly:true
           });
         } catch (e) { logLine('generate-prompt: trend template unavailable — ' + e.message); }
-        const script = await generateFlashloopScript(effectName, String(tagline || ''), String(idea || ''), mode, String(ratio), selectedModel, refs, String(trendThumbnail || ''), perScene, trendMode, String(slug || ''), trendTpl);
+        const script = await generateFlashloopScript(effectName, String(tagline || ''), String(idea || ''), mode, String(ratio), selectedModel, refs, String(trendThumbnail || ''), perScene, trendMode, String(slug || ''), trendTpl, body?.videoModel);
         return sendJson(res, 200, { ok: true, slug, name: effectName, sceneDuration: mode, sceneLength: perScene, ratio, model: selectedModel, trendMode, trendTemplate: trendTpl ? { name: trendTpl.name, concept: trendTpl.concept, beats: trendTpl.beats, grounded: trendTpl.meta && trendTpl.meta.grounded } : null, ...script });
       } catch (e) { logLine('flashloop prompt: ' + e.message); return sendJson(res, 500, { error: e.message }); }
     }
@@ -7968,7 +7966,7 @@ RULES:
             if (!(await download(url, out))) return sendJson(res, 500, { error: 'clip download failed' });
           } else {
             if(isGiz(MODEL,'video')) {
-              const task=await gizProvider.submit(MODEL,{prompt,ratio,duration:Number(bodyDuration)||8,image:String(chainAnchor||imageUrl||'')||undefined});
+               const task=await gizProvider.submit(MODEL,{prompt,ratio,duration:Number(bodyDuration)||8,image:imageUrl||undefined,chainAnchor:chainAnchor||undefined});
               return sendJson(res,202,{ok:true,pending:true,task,model:MODEL,scene:sceneN});
             }
             // ---- phase 1: submit (and, off-Vercel, wait as before) ----

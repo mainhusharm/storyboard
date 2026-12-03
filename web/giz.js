@@ -2,6 +2,7 @@
 const {AsyncLocalStorage}=require('node:async_hooks');
 const models=require('./giz-models');
 const PREFIX='giz:task:';
+const H3='giz:minimax-h3-turbo',LTX='giz:ltx2-5-distilled';
 const fail=(message,extra={})=>Object.assign(Error(message),{code:'GIZ_ERROR',terminal:true,statusCode:400,...extra});
 const meta=id=>models.find(m=>m.id===id);
 function validateValue(v,s,key){
@@ -25,8 +26,34 @@ function validate(id,input={},partial=false){
  if(!partial&&id==='giz:omnivoice'&&input.ref_audio&&!input.ref_text)throw fail('OmniVoice reference audio needs its transcript.');
  return JSON.parse(JSON.stringify(input));
 }
-function options(value={}){if(!value||typeof value!=='object'||Array.isArray(value))throw fail('Invalid Giz options.');const out={};for(const [id,input]of Object.entries(value))out[id]=validate(id,input,true);return out;}
+function options(value={}){
+ if(!value||typeof value!=='object'||Array.isArray(value))throw fail('Invalid Giz options.');
+ const out={};for(let [id,input] of Object.entries(value)){
+  // Saved jobs and browser settings can still contain retired controls.
+  if((id===H3||id===LTX)&&input&&typeof input==='object'&&!Array.isArray(input)){
+   input={...input};delete input.imageCheckpoint;
+   if(['gpt-image-2-5-flare','gpt-image-2-5-sunburst','flux2-klein','flux1','sdxl','sd'].includes(input.imageModel))delete input.imageModel;
+   if(id===H3){if(input.steps===8)input.steps=6;if(input.steps===5)input.steps=4;if(input.frames===737)input.frames=481;}
+  }
+  out[id]=validate(id,input,true);
+ }return out;
+}
 const nearest=(values,n)=>values.reduce((a,b)=>Math.abs(b-n)<Math.abs(a-n)?b:a);
+function videoFrames(id,duration,settings={}){
+ const choices=meta(id)?.input.properties.frames?.enum;
+ return choices&&(settings.frames??nearest(choices,(Number(duration)||8)*24+(id===LTX?1:0)));
+}
+function videoDuration(id,duration,settings){
+ const frames=videoFrames(id,duration,settings);
+ return frames?Number(((frames-(id===LTX?1:0))/24).toFixed(1)):duration;
+}
+function usesVideoOpening(settings={}){
+ return Boolean(settings.image||settings.generateImage||settings.referenceImages?.length||settings.video);
+}
+function sceneLengthFor(duration,length,videoModel){
+ if(meta(videoModel)?.kind==='video')return videoDuration(videoModel,length);
+ return duration<=5?30:([1,2,3,4,5,8,10,15,20,25,30].includes(Number(length))?Number(length):8);
+}
 // Bound the provider copy only. Allocate room to every timeline paragraph rather
 // than dropping later beats with a prefix-only slice. No paid rewrite is needed.
 function fitPrompt(value,limit){
@@ -42,7 +69,7 @@ function fitPrompt(value,limit){
   return (space>budget*0.6?clipped.slice(0,space):clipped).replace(/[\uD800-\uDBFF]$/,'').trimEnd()+(budget?'…':'');
  }).join('\n');
 }
-function shape(id,{prompt,text,ratio='16:9',duration=8,references=[],image,voice,language}={},settings={}){
+function shape(id,{prompt,text,ratio='16:9',duration=8,references=[],image,chainAnchor,voice,language}={},settings={}){
  const m=meta(id);if(!m)throw fail('Unsupported Giz model.');
  const p=m.input.properties,input={...validate(id,settings,true)};
  // Story action, narration and chaining own these fields; advanced options own all others.
@@ -59,14 +86,15 @@ function shape(id,{prompt,text,ratio='16:9',duration=8,references=[],image,voice
     if(input.autoDuration===undefined)input.autoDuration=false;
     if(input.renderMode===undefined)input.renderMode='quality';
     if(input.decoder===undefined)input.decoder='fidelity';
-   }else if(id==='giz:minimax-h3-turbo'){
-    if(input.h3Mode===undefined)input.h3Mode='fl2va';
-    if(input.steps===undefined)input.steps=8;
-    if(input.upscale===undefined)input.upscale=true;
-   }
-  if(input.frames===undefined)input.frames=nearest(p.frames.enum,Number(duration)*24+(id==='giz:ltx2-5-distilled'?1:0));
-    if(input.resolution===undefined){const target=Number(ratio.split(':')[0])/Number(ratio.split(':')[1]);const sizes=id==='giz:ltx2-5-distilled'?p.resolution.enum.slice(0,3):p.resolution.enum;input.resolution=sizes.reduce((a,b)=>{const ar=s=>{const [w,h]=s.split('x').map(Number);return w/h;};return Math.abs(ar(b)-target)<Math.abs(ar(a)-target)?b:a;});}
-   if(image){input.image=image;input.generateImage=false;}
+    }else if(id===H3){
+     if(input.h3Mode===undefined)input.h3Mode='fl2va';
+     if(input.steps===undefined)input.steps=p.steps.default;
+     if(input.upscale===undefined)input.upscale=p.upscale.default;
+    }
+   input.frames=videoFrames(id,duration,input);
+   if(input.resolution===undefined)input.resolution=Object.hasOwn(m.sizeByRatio,ratio)?m.sizeByRatio[ratio]:m.sizeByRatio['16:9'];
+   const opening=chainAnchor||input.image||(!usesVideoOpening(input)&&image);
+   if(opening){input.image=opening;input.generateImage=false;delete input.referenceImages;}
  }
  if(m.kind==='speech'){
   if(p.language&&input.language===undefined&&language){if(!p.language.enum.includes(language))throw fail('Selected Giz speech model does not support language '+language+'. Select a supported language in its advanced controls.');input.language=language;}
@@ -120,4 +148,4 @@ function createGizProvider({getKey,fetchImpl=(...args)=>fetch(...args),log=()=>{
  async function wait(task,minutes=25){const deadline=now()+minutes*60000;while(now()<deadline){const r=await poll(task);if(r.failed)throw fail(r.error);if(r.url)return r.url;await sleep(10000);}throw fail('Giz job is still pending. Keep task '+task+'; no new generation was submitted.',{task,statusCode:504});}
  return {run,setOptions,submit,poll,wait};
 }
-module.exports={models,meta,validate,options,shape,outputUrls,PREFIX,createGizProvider};
+module.exports={models,meta,validate,options,shape,outputUrls,videoDuration,sceneLengthFor,usesVideoOpening,PREFIX,createGizProvider};

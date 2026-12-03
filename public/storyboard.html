@@ -265,6 +265,8 @@ The Director AI will:
         <option value="wan2.7-i2v">Wan 2.7 I2V — image-to-video (Novita)</option>
         <option value="wan2.1-i2v-turbo">Wan 2.1 I2V Turbo — image-to-video (Novita)</option>
         <option value="wan2.1-i2v-plus">Wan 2.1 I2V Plus — image-to-video (Novita)</option>
+        <option value="giz:minimax-h3-turbo">MiniMax H3 Turbo (Giz AI)</option>
+        <option value="giz:ltx2-5-distilled">LTX-2.5 Distilled (Giz AI)</option>
       </select>
       <label class="f">Aspect ratio</label>
       <select id="ratio">
@@ -274,7 +276,7 @@ The Director AI will:
         <option value="4:3">4:3 — classic TV (Novita only; others snap to 16:9)</option>
         <option value="3:4">3:4 — portrait (Novita only; others snap to 16:9)</option>
       </select>
-       <label class="f">Video resolution</label>
+       <label class="f">Video resolution (Giz uses its model settings)</label>
       <select id="videoResolution">
         <option value="768P" hidden>768P — Media.io MiniMax H3</option>
         <option value="720P">720P — faster</option>
@@ -620,13 +622,15 @@ async function init(){
     const resolution=$('videoResolution');
     if(mediaio){$('clipDuration').value='15';resolution.value='768P';}
     else if(resolution.value==='768P')resolution.value='1080P';
-    resolution.disabled=mediaio;
+    resolution.disabled=mediaio||$('videoModel').value.startsWith('giz:');
     if(flama||mediaio){
       if(!['16:9','9:16'].includes($('ratio').value))$('ratio').value=$('ratio').value==='3:4'?'9:16':'16:9';
       if(Number($('clipDuration').value)<3||Number($('clipDuration').value)>15)$('clipDuration').value='15';
     }
   }
   for(const id of ['videoModel','ratio','clipDuration'])$(id).addEventListener('change',syncVideoOptions);
+  document.addEventListener('giz-video-settings',syncVideoOptions);
+  syncVideoOptions();
   $('script').oninput=()=>$('charcount').textContent=$('script').value.length+' chars';
   const resetDraft=sessionStorage.getItem('sb_force_clean_draft');
   if(resetDraft!==null){
@@ -923,7 +927,8 @@ $('btnStoryboard').onclick=async()=>{
     resetStoryboardAssets();
     // Vercel kills functions at 300s — abort the fetch at 290s so the user gets
     // a clear error instead of an endless hang when the storyboard stalls.
-    const r=await api('/storyboard',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({script,model:$('chatModel').value,duration:Number($('duration').value),look:$('look').value,language:$('language').value,style:$('style').value,clipDuration:Number($('clipDuration').value)}),signal:IS_VERCEL_CLIENT?AbortSignal.timeout(290000):undefined});
+    const clipDuration=Number($('clipDuration').value);
+    const r=await api('/storyboard',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({script,model:$('chatModel').value,duration:Number($('duration').value),look:$('look').value,language:$('language').value,style:$('style').value,clipDuration:window.SBGiz?.videoSettings(clipDuration)?.duration??clipDuration}),signal:IS_VERCEL_CLIENT?AbortSignal.timeout(290000):undefined});
     if(r.error){LOCAL_RESULT='failed';alert(r.error);return}
     if(IS_VERCEL_CLIENT)LOCAL_RESULT=USER_CANCELLED?'cancelled':'complete';
     // On Vercel the storyboard comes back inline (ephemeral /tmp) — render it directly.
@@ -1370,6 +1375,7 @@ function renderCloudFilm(j){
 function watchCloudFilm(j){
   stopCloudWatch?.();CLOUD_JOB=j;if(j.script)$('script').value=j.script;for(const [id,key] of Object.entries({chatModel:'model',style:'style',imageModel:'imageModel',videoModel:'videoModel',ratio:'ratio',videoResolution:'resolution',clipDuration:'clipDuration',narrationMode:'narrationMode',narrationEngine:'narrationEngine',voice:'voice',language:'language',duration:'duration'})){const value=j.options?.[key],el=$(id);if(value!==undefined&&Array.from(el?.options||[]).some(o=>o.value===String(value)))el.value=value;}localStorage.setItem('sb_cloud_job',j.id);renderCloudFilm(j);
   window.SBGiz?.restore(j.options||{});
+  document.dispatchEvent(new Event('giz-video-settings'));
   stopCloudWatch=SBStoryCloud.watch(j.id,async latest=>{CLOUD_JOB=latest;renderCloudFilm(latest);if(latest.board?.frames?.length){CHARS=latest.board.characters;FRAMES=latest.board.frames;OFFLINE_BOARD=true;localStorage.setItem('sb_chars',JSON.stringify(CHARS));localStorage.setItem('sb_frames',JSON.stringify(FRAMES));for(const f of FRAMES)if(f.clip_url){const urls=loadClipUrls();urls[f.frame]=f.clip_url;localStorage.setItem('sb_clip_urls',JSON.stringify(urls));}if(latest.result?.voiceUrls)localStorage.setItem('sb_voice_urls',JSON.stringify(latest.result.voiceUrls));await refresh({characters:CHARS,frames:FRAMES});}},e=>{$('phasetxt').textContent='Cloud film saved · reconnecting to progress…';});
 }
 async function queueCloudFilm(extra){
