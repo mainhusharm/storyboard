@@ -17,13 +17,20 @@ test('Giz model discovery, advanced controls and selections work across all stud
   await page.waitForFunction(id=>[...document.getElementById(id).options].some(o=>o.value==='giz:krea-2'),{},image);await page.select('#'+image,'giz:krea-2');await page.select('#'+video,'giz:minimax-h3-turbo');
    assert.equal(await page.$eval('[data-giz-field="steps"]',e=>e.value),'6',route);
    assert.equal(await page.$$eval('[data-giz-field="upscale"]',els=>els.at(-1).value),'true',route);
-   assert.equal(await page.$eval('[data-giz-field="resolution"] option[value="480x832"]',e=>e.textContent),'960p portrait (960×1664)',route);
+    assert.equal(await page.$eval('[data-giz-field="resolution"] option[value="480x832"]',e=>e.textContent),'960p portrait (960×1664)',route);
+    assert.equal(await page.$eval('[data-giz-field="resolution"] option[value="__auto__"]',e=>e.textContent),`Automatic high resolution (${await page.$eval('#ratio',e=>({'9:16':'1152×2048','3:4':'1152×2048','1:1':'1408×1408'})[e.value]||'2560×1472')})`,route);
    assert.equal(await page.$eval('[data-giz-field="frames"] option[value="481"]',e=>e.textContent),'20.0 sec · 481 frames',route);
    assert.equal(await page.$eval('[data-giz-field="audioMode"]',e=>e.value),'text',route);
-   assert.ok(await page.$('input[type="file"][aria-label="Upload first frame"]'),route);
+    assert.equal(await page.$('input[type="file"][aria-label="Upload first frame"]'),null,route);
+    assert.equal(await page.$eval('[data-giz-field="steps"]',e=>e.closest('details').querySelectorAll('input[type="file"]').length),0,route);
+    assert.equal(await page.$('[data-giz-field="generateImage"]'),null,route);
+    await page.evaluate(()=>{const options=SBGiz.payload();options.giz['giz:minimax-h3-turbo']={image:'https://fixture.test/old.png',generateImage:true,referenceImages:['https://fixture.test/old-ref.png'],audioMode:'soundtrack',frames:481};SBGiz.restore({...options,[document.getElementById('mvModel')?'model':'videoModel']:'giz:minimax-h3-turbo'});});
+    const automatic=await page.evaluate(()=>SBGiz.payload().giz['giz:minimax-h3-turbo']);
+    assert.equal(automatic.image,undefined);assert.equal(automatic.generateImage,undefined);assert.equal(automatic.referenceImages,undefined);assert.equal(automatic.audioMode,'text');
    await page.select('[data-giz-field="resolution"]','480x832');await page.select('[data-giz-field="frames"]','481');
    assert.deepEqual(await page.evaluate(()=>SBGiz.videoSettings(8)),{duration:20,size:'960×1664'},route);
-  await page.select('#'+video,'giz:ltx2-5-distilled');
+   await page.select('#'+video,'giz:ltx2-5-distilled');
+   assert.equal(await page.$eval('[data-giz-field="renderMode"]',e=>e.closest('details').querySelectorAll('input[type="file"]').length),0,route);
 
   // Spoken narration and soundtrack pickers: the native narration dropdown hosts Giz
   // speech on Storyboard, so Flashloop/generations get their own Giz-only selector.
@@ -45,7 +52,8 @@ test('Giz model discovery, advanced controls and selections work across all stud
   assert.equal(payload.musicModel,'giz:stable-audio');
   assert.equal(payload.narrationEngine,'giz:omnivoice');
   assert.equal(typeof payload.musicVolume,'number');
-  const keys=await page.$$eval('[data-giz-field]',els=>els.map(e=>e.dataset.gizField));for(const key of ['imageEnd','controlVideo','videoMask','injectedFrames','renderMode','negativePrompt','negative_prompt','duration','text'])assert.ok(keys.includes(key),key);
+   const keys=await page.$$eval('[data-giz-field]',els=>els.map(e=>e.dataset.gizField));for(const key of ['renderMode','negativePrompt','negative_prompt','duration','text'])assert.ok(keys.includes(key),key);
+   for(const key of ['imageEnd','controlVideo','videoMask','injectedFrames','subjectReferenceImages','generateImage'])assert.ok(!keys.includes(key),key+' must be automatic');
   assert.equal(await page.$eval('[data-giz-field="renderMode"]',e=>e.value),'quality',route);
   assert.equal(await page.$eval('[data-giz-field="decoder"]',e=>e.value),'fidelity',route);
   const savedSelections=await page.evaluate(()=>localStorage.getItem('sb_giz_selections'));const selections=JSON.parse(savedSelections);

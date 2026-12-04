@@ -215,7 +215,13 @@ function createStudioJobs({ store, publish, execute, pollImage, now = Date.now, 
       if (j.leaseToken!==token) return;
       j.leaseUntil=0; j.inflight=null;
       if (j.status==='cancelled') return;
-      if (error) { j.status='failed'; j.error=String(error.message||error); note(j,j.error); return; }
+      if (error) {
+        if(op.kind==='normalize'&&error.retryable===true){
+          const s=j.scenes[op.i];s.prepareRetries=(s.prepareRetries||0)+1;
+          if(s.prepareRetries<=2){note(j,'Prepared clip storage failed; retrying preparation from the saved scene. No images or videos will be regenerated.');return;}
+        }
+        j.status='failed'; j.error=String(error.message||error); note(j,j.error); return;
+      }
       const s=j.scenes[op.i];
       if(input.kind==='storyboard'){try{storyboardFlow.apply(j,op,result);if(j.status==='completed')note(j,'FINAL FILM READY');}catch(e){j.status='failed';j.error=e.message;note(j,e.message);}return;}
       if(['music','music-poll','speech','speech-poll'].includes(op.kind)) {
@@ -248,7 +254,7 @@ function createStudioJobs({ store, publish, execute, pollImage, now = Date.now, 
       }
       if (j.error) note(j,j.error);
     });
-    await schedule(saved,result?.pending ? 20 : 0);
+    await schedule(saved,error?.retryable&&op.kind==='normalize'&&saved?.status!=='failed'?20:result?.pending ? 20 : 0);
   }
   return {
     process, store,

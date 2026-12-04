@@ -29,7 +29,7 @@ test('basic image and video use exact generate tool contracts with selected IDs 
  assert.equal(await provider.submit(image,{prompt:'Keep her face',ratio:'4:3',references:['https://x/ref.png']}),'giz:task:original-job');
  assert.deepEqual(calls[0],{url:'https://www.giz.ai/api/tools/generateImage',body:{model:'krea-2',prompt:'Keep her face',aspectRatio:'4:3',references:['https://x/ref.png']}});
  await provider.submit(video,{prompt:'Walk',ratio:'9:16',duration:8,image:'https://x/chain.png'});
-    assert.deepEqual(calls[1],{url:'https://www.giz.ai/api/tools/model.run',body:{model:'minimax-h3-turbo',input:{prompt:'Walk',h3Mode:'fl2va',steps:6,upscale:true,frames:192,resolution:'480x832',image:'https://x/chain.png',generateImage:false}}});
+    assert.deepEqual(calls[1],{url:'https://www.giz.ai/api/tools/model.run',body:{model:'minimax-h3-turbo',input:{prompt:'Walk',h3Mode:'fl2va',steps:6,upscale:true,frames:192,resolution:'576x1024',image:'https://x/chain.png',generateImage:false}}});
    await provider.submit('giz:ltx2-5-distilled',{prompt:'Walk',ratio:'9:16',duration:20,image:'https://x/chain.png'});
    assert.deepEqual(calls[2],{url:'https://www.giz.ai/api/tools/model.run',body:{model:'ltx2-5-distilled',input:{prompt:'Walk',workflow:'standard',autoDuration:false,renderMode:'quality',decoder:'fidelity',frames:481,resolution:'448x832',image:'https://x/chain.png',generateImage:false}}});
 });
@@ -45,7 +45,7 @@ test('model.run keeps exact native fields, variant count, masks, keyframes and e
  assert.ok(calls.every(c=>c.url.endsWith('/model.run')));
 });
 test('H3 maps 960x1664 output to base portrait, preserves opening media, and migrates retired controls',()=>{
- const media={referenceImages:['https://x/ref'],imageEnd:'https://x/end',injectedFrames:['https://x/key'],generateImage:true,frames:481,steps:6};
+ const media={referenceImages:['https://x/ref'],imageEnd:'https://x/end',injectedFrames:['https://x/key'],generateImage:true,frames:481,steps:6,resolution:'480x832'};
  const input=giz.shape(video,{prompt:'Walk',ratio:'9:16',duration:8,image:'https://x/scene'},media);
  assert.equal(giz.videoDuration(video,8,media),20);
  assert.equal(giz.sceneLengthFor(15,10.1,video),10.1);
@@ -64,6 +64,8 @@ test('H3 automatically attaches character identity references while retaining sc
  const settings={subjectReferenceImages:['https://x/manual.png']};
  const input=giz.shape(video,{prompt:'Walk',image:'https://x/scene.png',references},settings);
  assert.equal(input.image,'https://x/scene.png');
+ assert.equal(input.resolution,'1280x736');assert.equal(input.steps,6);assert.equal(input.upscale,true);
+ assert.equal(giz.shape(video,{prompt:'Walk',ratio:'1:1'}).resolution,'704x704');
  assert.deepEqual(input.subjectReferenceImages,['https://x/manual.png',...references]);
  const chained=giz.shape(video,{prompt:'Walk',image:'https://x/scene.png',chainAnchor:'https://x/chain.png',references});
  assert.equal(chained.image,'https://x/chain.png');assert.deepEqual(chained.subjectReferenceImages,references);

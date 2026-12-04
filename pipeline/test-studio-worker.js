@@ -145,6 +145,16 @@ test('Giz Storyboard automatically supplies character references and retains com
  const submits=external.slice(offset).filter(r=>r.url==='https://www.giz.ai/api/tools/model.run');assert.equal(submits.length,1);
  const input=JSON.parse(submits[0].body).input;assert.equal(input.image,'https://fixture.test/image.png');assert.deepEqual(input.subjectReferenceImages,['https://fixture.test/character.png']);
 });
+test('film preparation and assembly survive both public clip hosts failing',async()=>{
+ const offset=external.length;
+ const job=await handler.__internal.studioJobs.start(alice.user,{kind:'storyboard',mode:'combine',requestKey:'private-prepare-outage-12345',title:'Private prepared film',narrationMode:'prompt',framesData:[{frame:1,duration_sec:1,clip_url:'https://fixture.test/video.mp4'}]});
+ rejectClipHosting=true;
+ try{let steps=0;while(messages.length){await handler.processStudioJob(messages.shift().m);assert.ok(++steps<10);}}finally{rejectClipHosting=false;}
+ const saved=await handler.__internal.studioJobs.get(alice.user,job.id);assert.equal(saved.status,'completed',JSON.stringify(saved));assert.match(saved.result.url,/^\/api\/vault\//);
+ assert.equal(external.slice(offset).filter(r=>r.url.includes('/model.run')||r.url.includes('/ai-video/')).length,0,'No paid work submitted');
+ const dirs=await fs.readdir(path.join(root,'studio-media'));assert.equal(dirs.length,1);
+ const ownerDir=path.join(root,'studio-media',dirs[0]);assert.deepEqual(await fs.readdir(path.join(ownerDir,job.id)),[],'Prepared clips deleted after final film is saved');
+});
 
 test('Flama renders through saved Storyboard, Flashloop and SJinn jobs without resubmitting on a transient poll error',async()=>{
  const models=await(await request('/api/models')).json();assert.ok(models.video.some(m=>m.id===flamaModel));

@@ -26,6 +26,7 @@ const studioQueue = require('./studio-queue');
 const { createTasks } = require('./tasks');
 const STUDIO_WORKER = Symbol('trusted studio worker');
 const studioExecutionContext = new (require('node:async_hooks').AsyncLocalStorage)();
+const studioMedia=require('./studio-media').createStudioMedia({root:process.env.STORYBOARD_DATA_DIR||(process.env.VERCEL?'/tmp':path.resolve(__dirname,'..')),isVercel:!!process.env.VERCEL});
 function studioTimeout(ms) {
   const deadline = studioExecutionContext.getStore()?.deadline;
   if (deadline && deadline - Date.now() < 1000) throw new Error('Background step reached its time budget. Saved scenes and provider task IDs are retained.');
@@ -8116,10 +8117,16 @@ RULES:
             if (!fs.existsSync(source) && clipUrls[sceneIndex]) {
               try {
                 const remote = clipUrls[sceneIndex];
+                if(studioMedia.isReference(remote)){
+                  if(!worker)throw Error('Private prepared clips require a background worker.');
+                  source=path.join(flashVideoDir,`flash_remote_${String(n).padStart(2,'0')}.mp4`);
+                  await studioMedia.download(remote,source,worker.user.id,worker.jobId);
+                }else{
                 const fetched = await fetch(remote, { signal: AbortSignal.timeout(studioTimeout(180000)) });
                 if (!fetched.ok) throw new Error(`HTTP ${fetched.status}`);
                 source = path.join(flashVideoDir, `flash_remote_${String(n).padStart(2, '0')}.mp4`);
                 await fsp.writeFile(source, Buffer.from(await fetched.arrayBuffer()));
+                }
                 logLine(`flashloop combine: downloaded scene ${n} from public clip URL`);
               } catch (e) { logLine(`flashloop combine: scene ${n} remote clip download failed (${e.message})`); }
             }
@@ -8177,7 +8184,9 @@ const normalizedOk=await new Promise((resolve) => {
           }
           if (worker && normClips.length !== sceneList.length) return sendJson(res,502,{error:'Scene normalization failed. The final film was not shortened.'});
           if (normalizeOnly) {
-            const clipUrl=await uploadVideoClip(normClips[0],logLine);
+            const clipUrl=worker
+              ? await studioMedia.save(normClips[0],worker.user.id,worker.jobId)
+              : await uploadVideoClip(normClips[0],logLine);
             if (!clipUrl) return sendJson(res,502,{error:'Normalized scene upload failed'});
             return sendJson(res,200,{ok:true,clip_url:clipUrl});
           }
@@ -8208,9 +8217,10 @@ const normalizedOk=await new Promise((resolve) => {
           try { finalUrl = await uploadVideoClip(finalPath, logLine); }
           catch (e) { logLine(`flashloop combine: final upload failed (${e.message}) — local path only`); }
           const vaultEntry = await assetVault.captureFile(finalPath, 'video', body.title || 'Finished film', { stage: 'final', scene_count: normClips.length, ratio });
+          if(worker&&(vaultEntry||finalUrl))for(const ref of clipUrls.filter(ref=>studioMedia.isReference(ref)))await studioMedia.remove(ref,worker.user.id,worker.jobId).catch(e=>logLine('Prepared clip cleanup deferred: '+e.message));
           logLine(`flashloop combine: final video ready (${normClips.length} clips, ${(fs.statSync(finalPath).size / 1048576).toFixed(1)} MB)${finalUrl ? ', hosted' : ''}`);
           return sendJson(res, 200, { ok: true, video_path: '/video/' + path.relative(path.join(ROOT,'video'),finalPath).replace(/\\/g,'/'), vault_url: vaultEntry ? '/api/vault/'+vaultEntry.id+'/content' : '', clip_url: finalUrl, hosted_url: finalUrl, clips: normClips.length });
-        } catch (e) { return sendJson(res, 500, { error: String(e.message || e) }); }
+        } catch (e) { return sendJson(res, 500, { error: String(e.message || e), ...(normalizeOnly?{retryable:true}:{}) }); }
       })();
     }
 
@@ -9027,7 +9037,7 @@ async function pollStudioTask(task) {
 async function executeStudioStep(job, route, body) {
    if (!['/api/giz/media','/api/storyboard','/api/char-refs','/api/images','/api/narration','/api/flashloop/generate-i2i','/api/flashloop/generate-video','/api/flashloop/combine','/api/flashloop/generate-prompt','/api/flashloop/generate-outline','/api/flashloop/generate-scene'].includes(route)) throw new Error('Invalid internal studio route');
   const runDir='studio_'+job.id+'_'+crypto.randomUUID();
-  const scope={user:job.user,source:job.input.source,videoDir:path.join(ROOT,'video',runDir),framesDir:path.join(ROOT,'frames',runDir)};
+  const scope={user:job.user,jobId:job.id,source:job.input.source,videoDir:path.join(ROOT,'video',runDir),framesDir:path.join(ROOT,'frames',runDir)};
   if(job.input.kind==='storyboard'){const dir=path.join(ROOT,'studio-work',runDir),storyboard=path.join(dir,'storyboard');scope.storyPaths={frames:scope.framesDir,video:scope.videoDir,storyboard,framesJson:path.join(storyboard,'frames.json'),charsJson:path.join(storyboard,'characters.json')};}
   const req=Readable.from([JSON.stringify(body)]);
   Object.assign(req,{method:'POST',url:route,headers:{host:'localhost'},[STUDIO_WORKER]:scope});
@@ -9035,7 +9045,7 @@ async function executeStudioStep(job, route, body) {
     return await new Promise((resolve,reject)=>{
       const headers={};
       const res={statusCode:200,headersSent:false,setHeader(k,v){headers[k]=v;},getHeader(k){return headers[k];},writeHead(code,h){this.statusCode=code;this.headersSent=true;Object.assign(headers,h);},end(text){
-        try { const data=JSON.parse(String(text)); if(this.statusCode>=400 && !data.pending) reject(Object.assign(new Error(data.error||'Studio step HTTP '+this.statusCode),{statusCode:this.statusCode})); else resolve(data); } catch(e){reject(e);}
+        try { const data=JSON.parse(String(text)); if(this.statusCode>=400 && !data.pending) reject(Object.assign(new Error(data.error||'Studio step HTTP '+this.statusCode),{statusCode:this.statusCode,retryable:data.retryable===true})); else resolve(data); } catch(e){reject(e);}
       }};
       Promise.resolve(studioExecutionContext.run({deadline:Date.now()+255000},()=>requestHandler(req,res))).catch(reject);
     });

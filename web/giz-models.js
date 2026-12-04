@@ -24,7 +24,7 @@ function add(id,label,kind,properties,required=[]){models.push({id:'giz:'+id,mod
 // H3 model.get, 2026-12-03: the API takes base dimensions, then doubles them with upscale.
 add('minimax-h3-turbo','MiniMax H3 Turbo','video',{
  prompt:string('Audiovisual prompt'),
- resolution:{...choice(h3Sizes,'832x480'),title:'Resolution',description:'Output dimensions double with AI 2x upscale.'},
+ resolution:{...choice(h3Sizes,'1280x736'),title:'Resolution',description:'Automatic selects a high-resolution preset for the film ratio. AI 2x upscale doubles the output dimensions.'},
  upscale:{...bool(true),title:'AI 2\u00d7 upscale'},
  frames:{...choice([107,124,141,158,192,243,362,481],124,'integer'),title:'Video Length'},
  steps:{...choice([6,4],6,'integer'),title:'Inference steps',labels:{6:'6 \u00b7 Quality',4:'4 \u00b7 Balanced'}},
@@ -61,6 +61,6 @@ add('z-image-turbo','Z-Image Turbo — Giz','image',{prompt:string('Request'),si
 // Verified LTX model.get limit; expose it in discovery and advanced controls.
 models.find(m=>m.id==='giz:ltx2-5-distilled').input.properties.prompt.maxLength=2000;
 models.find(m=>m.id==='giz:ltx2-5-distilled').input.properties.numberResults=variants;
-models.find(m=>m.id==='giz:minimax-h3-turbo').sizeByRatio={'16:9':'832x480','9:16':'480x832','1:1':'704x704','4:3':'832x480','3:4':'480x832'};
+models.find(m=>m.id==='giz:minimax-h3-turbo').sizeByRatio={'16:9':'1280x736','9:16':'576x1024','1:1':'704x704','4:3':'1280x736','3:4':'576x1024'};
 models.find(m=>m.id==='giz:ltx2-5-distilled').sizeByRatio={'16:9':'832x448','9:16':'448x832','1:1':'512x512','4:3':'1024x768','3:4':'768x1024'};
 module.exports=models;
