@@ -37,7 +37,19 @@ test('Storyboard accepts a cloud film, restores it after closing the page, and c
   assert.equal(result.status,200);assert.equal((await result.json()).cleaned,true);
   await assert.rejects(fs.access(path.join(root,'storyboard','frames.json')),{code:'ENOENT'});
   assert.ok((await fs.readdir(path.join(root,'video'))).some(file=>file.startsWith('backup_')));
-  const status=await(await fetch(base+'/api/status')).json();assert.equal(status.done,0);assert.equal(status.total,0);assert.equal(status.phase,'idle');
+   const status=await(await fetch(base+'/api/status')).json();assert.equal(status.done,0);assert.equal(status.total,0);assert.equal(status.phase,'idle');
+   const jobs=handler.__internal.studioJobs;
+   const render=await jobs.start(user.user,{kind:'storyboard',mode:'videos',requestKey:'ui-saved-videos-123456',videoModel:'giz:minimax-h3-turbo',narrationMode:'prompt',framesData:[{frame:1,animation_prompt:'A new bird flying'}]});
+   await jobs.store.mutate(render.id,user.user.id,j=>{const clip='https://fixture.test/new-scene.mp4';j.board.frames[0].clip_url=clip;j.scenes[0].clip=clip;j.status='completed';j.result={phase:'videos'};j.logs=['undefined…','FINAL FILM READY'];});
+   page=await open('/storyboard?job='+render.id);
+   await page.waitForFunction(()=>document.querySelector('#phasetxt').textContent.includes('Combine Film'));
+   assert.doesNotMatch(await page.$eval('#log',el=>el.textContent),/undefined|FINAL FILM READY/);
+   await page.click('#btnCombine');await page.waitForFunction(id=>new URL(location.href).searchParams.get('job')!==id,{},render.id);
+   const combineId=new URL(page.url()).searchParams.get('job');
+   const combine=await jobs.store.get(combineId,user.user.id);assert.equal(combine.input.mode,'combine');assert.equal(combine.scenes[0].clip,'https://fixture.test/new-scene.mp4');
+   await jobs.store.mutate(combineId,user.user.id,j=>{j.status='completed';j.result={vault_url:'/api/vault/new-film/content',clip_url:'https://fixture.test/public.mp4'};});
+   await page.close();page=await open('/storyboard?job='+combineId);
+   try{assert.equal(await page.$eval('#finalVideo',el=>el.getAttribute('src')),'/api/vault/new-film/content');assert.equal(posts,3);assert.deepEqual(errors,[]);}finally{await page.close();}
 });
 
 

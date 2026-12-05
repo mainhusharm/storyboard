@@ -223,7 +223,7 @@ function createStudioJobs({ store, publish, execute, pollImage, now = Date.now, 
         j.status='failed'; j.error=String(error.message||error); note(j,j.error); return;
       }
       const s=j.scenes[op.i];
-      if(input.kind==='storyboard'){try{storyboardFlow.apply(j,op,result);if(j.status==='completed')note(j,'FINAL FILM READY');}catch(e){j.status='failed';j.error=e.message;note(j,e.message);}return;}
+      if(input.kind==='storyboard'){try{storyboardFlow.apply(j,op,result);if(j.status==='completed')note(j,storyboardFlow.completionMessage(j));}catch(e){j.status='failed';j.error=e.message;note(j,e.message);}return;}
       if(['music','music-poll','speech','speech-poll'].includes(op.kind)) {
         const key=op.kind.startsWith('speech')?'voice':'music';if(result.pending)j[key+'Task']=result.task;else if(result.audioUrl){j[key]=result.audioUrl;j[key+'Task']='';j[key+'Output']=result.output;}else {j.status='failed';j.error='Audio provider returned no saved media URL.';}return;
       }

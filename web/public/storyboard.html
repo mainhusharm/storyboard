@@ -1311,7 +1311,11 @@ $('btnNarration').onclick=async()=>{
   if(r&&r.narrationUrl){try{localStorage.setItem('sb_narr_url',r.narrationUrl)}catch(e){}}
 };
 $('btnCombine').onclick=async()=>{
-  if(IS_VERCEL_CLIENT||window.SBGiz?.active()||usesSavedVideoQueue())return queueCloudFilm({mode:'combine',framesData:FRAMES,characters:CHARS,clipUrls:loadClipUrls(),narrationUrl:localStorage.getItem('sb_narr_url')||''});
+  if(IS_VERCEL_CLIENT||CLOUD_JOB||window.SBGiz?.active()||usesSavedVideoQueue()){
+    const clips=loadClipUrls();
+    const clipUrls=Object.fromEntries(FRAMES.map(f=>[f.frame,f.clip_url||clips[f.frame]]));
+    return queueCloudFilm({mode:'combine',framesData:FRAMES,characters:CHARS,clipUrls,narrationUrl:localStorage.getItem('sb_narr_url')||''});
+  }
   // Cross-instance recovery: clips + narration live on the instance that rendered
   // them — pass their hosted URLs so combine can re-download anything missing.
   const clipUrls=loadClipUrls();
@@ -1367,20 +1371,31 @@ async function saveCharacterRef(index){
 
 function cloudFilmOptions(){return {...(window.SBModelscope?.payload()||{}),...(window.SBGiz?.payload()||{}),voiceUrls:JSON.parse(localStorage.getItem('sb_voice_urls')||'{}'),model:$('chatModel').value,duration:Number($('duration').value),look:$('look').value,style:$('style').value,imageModel:$('imageModel').value,videoModel:$('videoModel').value,ratio:$('ratio').value,voice:$('voice').value,language:$('language').value,narrationMode:$('narrationMode').value,narrationEngine:$('narrationEngine').value,narrVolume:Number($('narrVolume').value),origVolume:Number($('origVolume').value),consistency:$('consistency').checked,chainContinuity:$('chainContinuity').checked,clipDuration:Number($('clipDuration').value),resolution:$('videoResolution').value,title:($('script').value||'Storyboard film').split('\n').find(s=>s.trim())?.replace(/^#+\s*/,'').slice(0,120)};}
 function renderCloudFilm(j){
- $('phasepill').classList.toggle('busy',SBStoryCloud.active(j));$('phasetxt').textContent='CLOUD · '+(j.status==='running'?(j.message||j.phase):j.status.toUpperCase());$('gprog').firstElementChild.style.width=j.percent+'%';$('btnCancel').style.display=SBStoryCloud.active(j)?'':'none';
+ $('phasepill').classList.toggle('busy',SBStoryCloud.active(j));$('phasetxt').textContent='CLOUD · '+(j.status==='running'||j.result?.phase?(j.message||j.phase):j.status.toUpperCase());$('gprog').firstElementChild.style.width=j.percent+'%';$('btnCancel').style.display=SBStoryCloud.active(j)?'':'none';
  $('log').textContent=(j.logs||[]).join('\n');$('log').scrollTop=$('log').scrollHeight;
- const finalUrl=j.result?.clip_url||j.result?.hosted_url||j.result?.url;
+ const finalUrl=j.result?.vault_url||j.result?.url||j.result?.clip_url||j.result?.hosted_url;
  if(finalUrl)rememberFinalFilm(finalUrl);
 }
+function applyCloudUpdate(j){
+ CLOUD_JOB=j;
+ if(j.board?.frames?.length){
+   CHARS=j.board.characters;FRAMES=j.board.frames;OFFLINE_BOARD=true;
+   localStorage.setItem('sb_chars',JSON.stringify(CHARS));localStorage.setItem('sb_frames',JSON.stringify(FRAMES));
+   localStorage.setItem('sb_clip_urls',JSON.stringify(Object.fromEntries(FRAMES.filter(f=>f.clip_url).map(f=>[f.frame,f.clip_url]))));
+   if(j.result?.voiceUrls)localStorage.setItem('sb_voice_urls',JSON.stringify(j.result.voiceUrls));
+ }
+ renderCloudFilm(j);
+ if(j.board?.frames?.length)return refresh({characters:CHARS,frames:FRAMES});
+}
 function watchCloudFilm(j){
-  stopCloudWatch?.();CLOUD_JOB=j;if(j.script)$('script').value=j.script;for(const [id,key] of Object.entries({chatModel:'model',style:'style',imageModel:'imageModel',videoModel:'videoModel',ratio:'ratio',videoResolution:'resolution',clipDuration:'clipDuration',narrationMode:'narrationMode',narrationEngine:'narrationEngine',voice:'voice',language:'language',duration:'duration'})){const value=j.options?.[key],el=$(id);if(value!==undefined&&Array.from(el?.options||[]).some(o=>o.value===String(value)))el.value=value;}localStorage.setItem('sb_cloud_job',j.id);renderCloudFilm(j);
+  stopCloudWatch?.();if(j.script)$('script').value=j.script;for(const [id,key] of Object.entries({chatModel:'model',style:'style',imageModel:'imageModel',videoModel:'videoModel',ratio:'ratio',videoResolution:'resolution',clipDuration:'clipDuration',narrationMode:'narrationMode',narrationEngine:'narrationEngine',voice:'voice',language:'language',duration:'duration'})){const value=j.options?.[key],el=$(id);if(value!==undefined&&Array.from(el?.options||[]).some(o=>o.value===String(value)))el.value=value;}localStorage.setItem('sb_cloud_job',j.id);applyCloudUpdate(j);
   window.SBGiz?.restore(j.options||{});
   document.dispatchEvent(new Event('giz-video-settings'));
-  stopCloudWatch=SBStoryCloud.watch(j.id,async latest=>{CLOUD_JOB=latest;renderCloudFilm(latest);if(latest.board?.frames?.length){CHARS=latest.board.characters;FRAMES=latest.board.frames;OFFLINE_BOARD=true;localStorage.setItem('sb_chars',JSON.stringify(CHARS));localStorage.setItem('sb_frames',JSON.stringify(FRAMES));for(const f of FRAMES)if(f.clip_url){const urls=loadClipUrls();urls[f.frame]=f.clip_url;localStorage.setItem('sb_clip_urls',JSON.stringify(urls));}if(latest.result?.voiceUrls)localStorage.setItem('sb_voice_urls',JSON.stringify(latest.result.voiceUrls));await refresh({characters:CHARS,frames:FRAMES});}},e=>{$('phasetxt').textContent='Cloud film saved · reconnecting to progress…';});
+  if(SBStoryCloud.active(j))stopCloudWatch=SBStoryCloud.watch(j.id,applyCloudUpdate,e=>{$('phasetxt').textContent='Cloud film saved · reconnecting to progress…';});
 }
 async function queueCloudFilm(extra){
  if(SUBMITTING||RESETTING_WORKSPACE)return;SUBMITTING=true;CLOUD_SUBMITTING=true;
- try{const body={...cloudFilmOptions(),...extra};const serialized=JSON.stringify(body);if(serialized!==cloudRequestBody){cloudRequestBody=serialized;cloudRequestKey=crypto.randomUUID();}const j=await SBStoryCloud.submit(body,cloudRequestKey);cloudRequestKey='';cloudRequestBody='';LOCAL_BUSY=false;watchCloudFilm(j);logLocal('Film saved in the cloud. It continues with your laptop off. Open Running tasks to follow every story.','ok');}
+  try{const body={...cloudFilmOptions(),...extra};const serialized=JSON.stringify(body);if(serialized!==cloudRequestBody){cloudRequestBody=serialized;cloudRequestKey=crypto.randomUUID();}const j=await SBStoryCloud.submit(body,cloudRequestKey);cloudRequestKey='';cloudRequestBody='';LOCAL_BUSY=false;const link=new URL(location.href);if(link.searchParams.has('job')){link.searchParams.set('job',j.id);history.replaceState(null,'',link);}watchCloudFilm(j);logLocal('Job saved in the cloud. It continues with your laptop off.','ok');}
  catch(e){alert(e.message);}finally{SUBMITTING=false;CLOUD_SUBMITTING=false;}
 }
 async function restoreCloudFilm(){try{const id=new URLSearchParams(location.search).get('job')||localStorage.getItem('sb_cloud_job');if(id){const j=await SBStoryCloud.get(id);if(!RESETTING_WORKSPACE)watchCloudFilm(j);}}catch(e){if(!RESETTING_WORKSPACE)logLocal('Could not load saved cloud progress: '+e.message,'err');}}

@@ -8,6 +8,12 @@ const bad=m=>Object.assign(Error(m),{statusCode:400});
 const text=(v,n)=>String(v||'').slice(0,n);
 const url=v=>{const s=text(v,5000);if(s&&!/^https:\/\//i.test(s))throw bad('Saved cloud assets need public HTTPS URLs.');return s;};
 const styles=['cinematic','animatic','anime','realistic','fantasy','scifi','noir','horror','pixar','ghibli','cyberpunk','vintage','watercolor','comic','oilpainting','minimalist'];
+const phaseMessages={references:'Character references ready.',images:'Scene images ready.',narration:'Narration ready.',videos:'Scene videos ready.'};
+function completionMessage(j){
+ if(j.result?.url)return 'FINAL FILM READY';
+ if(j.result?.phase==='videos'&&j.scenes.length&&j.scenes.every(s=>s.clip))return 'Scene videos ready. Use Combine Film to assemble the saved clips.';
+ return phaseMessages[j.result?.phase]||'Storyboard phase complete.';
+}
 function validate(body){
  const frames=(Array.isArray(body.framesData)?body.framesData:[]).map((f,i)=>({...copy(f),frame:Number(f.frame)||i+1,duration_sec:Math.max(1,Math.min(30,Number(f.duration_sec)||Number(body.clipDuration)||6)),generated_image_url:url(f.generated_image_url),clip_url:url(body.clipUrls?.[f.frame]||f.clip_url),chain_image_url:url(f.chain_image_url)}));
  if(frames.some(f=>!Number.isInteger(f.frame)||f.frame<1))throw bad('Frame numbers must be positive integers.');
@@ -54,7 +60,7 @@ function next(j){
   if(I.musicModel&&!j.music&&!I.musicUrl)return {kind:j.musicTask?'music-poll':'music',key:'music'};
   return {kind:'combine',key:'combine'};
 }
-function label(j,op){const names={board:'Planning storyboard',reference:'Character reference','reference-poll':'Character reference rendering', 'frame-image':'Scene image','frame-image-poll':'Scene image rendering',narrate:'Scene narration','narrate-poll':'Scene narration rendering',music:'Submitting soundtrack','music-poll':'Soundtrack rendering',video:'Submitting scene video','video-poll':'Scene video rendering',normalize:'Preparing scene for final cut',combine:'Joining prepared scenes and saving final film'};return names[op.kind]+(op.i===undefined?'':' '+(op.i+1)+'/'+(op.kind.startsWith('reference')?j.board.characters.length:j.scenes.length))+'…';}
+function label(j,op){const names={board:'Planning storyboard',reference:'Character reference','reference-poll':'Character reference rendering', 'frame-image':'Scene image','frame-image-poll':'Scene image rendering',narrate:'Scene narration','narrate-poll':'Scene narration rendering',music:'Submitting soundtrack','music-poll':'Soundtrack rendering',video:'Submitting scene video','video-poll':'Scene video rendering',normalize:'Preparing scene for final cut',combine:'Joining prepared scenes and saving final film','phase-complete':'Saving phase results'};return names[op.kind]+(op.i===undefined?'':' '+(op.i+1)+'/'+(op.kind.startsWith('reference')?j.board.characters.length:j.scenes.length))+'…';}
 async function execute(j,op,run){
   if(op.kind==='phase-complete')return {ok:true};
   const I=j.input,B=j.board,f=B.frames[op.i],s=j.scenes[op.i],common={...I,characters:B.characters,framesData:f?[f]:B.frames};
@@ -103,6 +109,6 @@ function publicJob(j){
  const B=j.board||{frames:[],characters:[]},n=Math.max(1,j.scenes.length),refs=j.input.consistency&&j.input.mode!=='combine'?B.characters.length:0,speech=j.input.narrationMode==='tts'&&!j.input.narrationUrl?B.frames.filter(f=>f.narration||f.dialogue).length:0,steps=1+refs+3*n+speech+1;
  const done=(B.frames.length?1:0)+(refs?B.characters.filter(c=>c.reference_image_url).length:0)+j.scenes.reduce((n,s)=>n+!!(s.image||s.clip)+!!s.clip+!!s.normalized+(speech?!!s.voice:0),0);
  return {id:j.id,kind:'storyboard',source:'storyboard',title:j.input.title,status:j.status,createdAt:j.createdAt,updatedAt:j.updatedAt,sceneCount:j.scenes.length,completedScenes:j.scenes.filter(s=>s.clip).length,
-   script:j.input.script,options:Object.fromEntries(['model','style','imageModel','videoModel','duration','clipDuration','ratio','resolution','look','voice','language','narrationMode','narrationEngine','narrVolume','origVolume','consistency','chained','modelscope','giz','musicModel','musicVolume','musicUrl','narrationUrl'].filter(k=>j.input[k]!==undefined).map(k=>[k,j.input[k]])),percent:j.status==='completed'?100:Math.min(99,Math.floor(done/steps*100)),message:j.error||j.message,error:j.error,phase:j.inflight?.kind||j.phase||'queued',board:B,scenes:j.scenes.map((s,i)=>({scene:B.frames[i]?.frame||i+1,imageUrl:s.image,clip_url:s.clip,chain_image_url:s.chain,status:s.stage})),result:j.result,logs:j.logs,background:true};
+    script:j.input.script,options:Object.fromEntries(['model','style','imageModel','videoModel','duration','clipDuration','ratio','resolution','look','voice','language','narrationMode','narrationEngine','narrVolume','origVolume','consistency','chained','modelscope','giz','musicModel','musicVolume','musicUrl','narrationUrl'].filter(k=>j.input[k]!==undefined).map(k=>[k,j.input[k]])),percent:j.status==='completed'?100:Math.min(99,Math.floor(done/steps*100)),message:j.error||(j.status==='completed'&&j.result?.phase?completionMessage(j):j.message),error:j.error,phase:j.inflight?.kind||j.phase||'queued',board:B,scenes:j.scenes.map((s,i)=>({scene:B.frames[i]?.frame||i+1,imageUrl:s.image,clip_url:s.clip,chain_image_url:s.chain,status:s.stage})),result:j.result,logs:j.result?.phase?j.logs.map(line=>line==='undefined…'?'Saving phase results…':line==='FINAL FILM READY'?completionMessage(j):line):j.logs,background:true};
 }
-module.exports={validate,initialize,next,label,execute,apply,publicJob};
+module.exports={validate,initialize,next,label,execute,apply,publicJob,completionMessage};

@@ -20,6 +20,16 @@ test('full Storyboard checkpoints every phase across fresh workers and never buy
  const final=await service().get(owner,first.id);assert.equal(final.status,'completed');assert.equal(final.result.url,'/api/vault/final/content');assert.equal(final.board.frames.length,2);
  assert.equal(calls.filter(c=>c.route.endsWith('generate-video')&&!c.b.pollTask).length,2);
  assert.equal(calls.find(c=>c.b.scene===2&&!c.b.pollTask).b.chainAnchor,'https://fixture.test/last1.png');assert.equal(final.percent,100);
+ assert.equal(final.logs.at(-1),'FINAL FILM READY');
+});
+test('Videos-only completion reports saved scenes, not a final film, including older saved logs',async t=>{
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'board-videos-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));const messages=[],owner={id:'alice'};
+ const service=createStudioJobs({store:createJobStore({root,getDb:async()=>null}),publish:async m=>messages.push(m),execute:async(j,route)=>{assert.match(route,/generate-video$/);return {clip_url:'https://fixture.test/scene.mp4'};}});
+ const job=await service.start(owner,{kind:'storyboard',requestKey:'videos-only-12345678',mode:'videos',framesData:[{frame:1,animation_prompt:'A bird flies'}]});
+ while(messages.length)await service.process(messages.shift());
+ let saved=await service.get(owner,job.id);assert.equal(saved.status,'completed');assert.equal(saved.result.url,undefined);assert.equal(saved.board.frames[0].clip_url,'https://fixture.test/scene.mp4');assert.match(saved.message,/Combine Film/);assert.doesNotMatch(saved.logs.join('\n'),/undefined|FINAL FILM READY/);
+ await service.store.mutate(job.id,owner.id,j=>{j.message='FINAL FILM READY';j.logs=['undefined…','FINAL FILM READY'];});
+ saved=await service.get(owner,job.id);assert.match(saved.logs.at(-1),/Combine Film/);assert.doesNotMatch(saved.logs.join('\n'),/undefined|FINAL FILM READY/);
 });
 test('recovering Combine uses existing media and never regenerates a storyboard, image or video',async t=>{
  const root=await fs.mkdtemp(path.join(os.tmpdir(),'board-combine-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));const messages=[],calls=[];
