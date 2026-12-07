@@ -31,6 +31,8 @@ before(async()=>{
     const u=String(url);external.push({url:u,method:options.method,body:typeof options.body==='string'?options.body:undefined});
     if(u==='https://www.giz.ai/api/tools/model.run')return Response.json({id:'saved-giz-video'},{status:201});
     if(u==='https://www.giz.ai/api/tools/job.get')return Response.json({status:'completed',result:{output:'https://fixture.test/video.mp4'}});
+    if(u==='https://api.trey6.dev/v1/submit')return Response.json({taskId:'trey6-h3-fixture'});
+    if(u==='https://api.trey6.dev/v1/status/trey6-h3-fixture')return Response.json({status:'succeeded',url:'https://fixture.test/video.mp4'});
     if(rejectClipHosting&&(u==='https://catbox.moe/user/api.php'||u.includes('uguu.se'))){
       const file=options.body?.get('fileToUpload')||options.body?.get('files[]');
       if(file?.name?.endsWith('.mp4'))return new Response('offline clip hosting failure',{status:503});
@@ -163,6 +165,19 @@ test('Storyboard restores a missing cut frame from a saved clip before submittin
  const calls=external.slice(offset),submits=calls.filter(r=>r.url==='https://www.giz.ai/api/tools/model.run');assert.equal(submits.length,1);
  const input=JSON.parse(submits[0].body).input;
  assert.equal(input.image,saved.scenes[0].chain_image_url);assert.match(input.image,/^https:\/\/fixture.test\/hosted\//);assert.notEqual(input.image,'https://fixture.test/image.png');
+});
+
+test('Trey6 H3 sends a prepared JPEG and clamps an old 15-second Storyboard setting',async t=>{
+ const old=process.env.TREY6_API_KEY;process.env.TREY6_API_KEY='fixture-key';t.after(()=>{if(old===undefined)delete process.env.TREY6_API_KEY;else process.env.TREY6_API_KEY=old;});
+ const offset=external.length, jobs=handler.__internal.studioJobs;
+ const image='https://fixture.test/trey6-opening.png';
+ hosted.set(image,execFileSync(require('ffmpeg-static'),['-v','error','-i',path.join(root,'fixture.mp4'),'-frames:v','1','-c:v','png','-f','image2pipe','pipe:1']));
+ const job=await jobs.start(alice.user,{kind:'storyboard',mode:'videos',requestKey:'trey6-h3-jpeg-12345',videoModel:'trey6:minimax-h3',clipDuration:15,resolution:'768P',ratio:'9:16',framesData:[{frame:1,animation_prompt:'Camera moves',generated_image_url:image}]});
+ let steps=0;while(messages.length){await handler.processStudioJob(messages.shift().m);assert.ok(++steps<10);}
+ const saved=await jobs.get(alice.user,job.id);assert.equal(saved.status,'completed',JSON.stringify(saved));assert.equal(saved.board.frames[0].duration_sec,12);
+ const calls=external.slice(offset).filter(r=>r.url==='https://api.trey6.dev/v1/submit');assert.equal(calls.length,1);
+ const input=JSON.parse(calls[0].body);assert.equal(input.duration,12);assert.equal(input.resolution,'768P');assert.equal(input.aspect_ratio,'9:16');
+ assert.match(input.start_frame,/\/image\.jpg$/);assert.equal(hosted.get(input.start_frame)?.subarray(0,2).toString('hex'),'ffd8');
 });
 
 test('Flama renders through saved Storyboard, Flashloop and SJinn jobs without resubmitting on a transient poll error',async()=>{

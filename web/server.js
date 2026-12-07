@@ -1712,7 +1712,7 @@ async function isAccessibleImageUrl(url) {
 // Upload a local image file to catbox.moe → returns a stable public URL with
 // proper .png/.jpg extension. Used for: (1) uploaded ref photos so img2img can
 // use them, and (2) generated content images so Grok video accepts them.
-async function uploadToImageHost(filePath, logFn = inflLogLine) {
+async function uploadToImageHost(filePath, logFn = inflLogLine, timeout = 120000) {
   const buf = await fsp.readFile(filePath);
   const ext = path.extname(filePath).toLowerCase() === '.jpg' ? 'jpg' : 'png';
   const mime = ext === 'jpg' ? 'image/jpeg' : 'image/png';
@@ -1722,7 +1722,7 @@ async function uploadToImageHost(filePath, logFn = inflLogLine) {
     const form = new FormData();
     form.append('reqtype', 'fileupload');
     form.append('fileToUpload', new Blob([buf], { type: mime }), `image.${ext}`);
-    const res = await fetch('https://catbox.moe/user/api.php', { method: 'POST', body: form, signal: AbortSignal.timeout(120000) });
+    const res = await fetch('https://catbox.moe/user/api.php', { method: 'POST', body: form, signal: AbortSignal.timeout(timeout) });
     const text = await res.text();
     if (res.ok && text && text.startsWith('https://')) {
       logFn(`uploaded to catbox: ${text}`);
@@ -1734,7 +1734,7 @@ async function uploadToImageHost(filePath, logFn = inflLogLine) {
   try {
     const form = new FormData();
     form.append('files[]', new Blob([buf], { type: mime }), `image.${ext}`);
-    const res = await fetch('https://uguu.se/upload', { method: 'POST', body: form, signal: AbortSignal.timeout(120000) });
+    const res = await fetch('https://uguu.se/upload', { method: 'POST', body: form, signal: AbortSignal.timeout(timeout) });
     const j = await res.json().catch(() => ({}));
     if (j.files && j.files[0] && j.files[0].url) {
       const url = j.files[0].url;
@@ -7986,6 +7986,20 @@ RULES:
        if(!pollTaskId&&trey6.is(MODEL,'video')){
          trey6.shape(MODEL,treyParams);
          if(!String(process.env.TREY6_API_KEY||'').trim())return sendJson(res,503,{error:'Set TREY6_API_KEY on the server to use Trey6.'});
+         const anchor=chainAnchor||imageUrl;
+         if(MODEL==='trey6:minimax-h3'&&anchor){
+           try{
+             const bytes=/^https:\/\//i.test(anchor)&&await refImageBuffer(anchor);
+             if(!bytes?.length||!imageMime(bytes))throw Error('The saved image could not be downloaded or is not a supported image.');
+             await fsp.mkdir(flashFramesDir,{recursive:true});
+             const source=path.join(flashFramesDir,'trey6-opening-source'),jpeg=path.join(flashFramesDir,'trey6-opening.jpg');
+             await fsp.writeFile(source,bytes);
+             await new Promise((resolve,reject)=>execFile(ffmpegBin(),['-y','-i',source,'-vf',"scale=w='min(1920,iw)':h='min(1920,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2",'-frames:v','1','-q:v','2',jpeg],{timeout:studioTimeout(25000)},e=>e?reject(e):resolve()));
+             const hosted=await uploadToImageHost(jpeg,logLine,studioTimeout(20000));
+             if(!/^https:\/\//i.test(hosted))throw Error('Image hosting did not return a usable HTTPS link.');
+             treyParams.image=hosted;treyParams.chainAnchor=chainAnchor?hosted:'';
+           }catch(e){return sendJson(res,502,{error:`Scene ${sceneN}: Could not prepare the saved opening frame for Trey6 MiniMax H3. ${e.message.split('\n')[0].slice(0,180)} No render was submitted.`});}
+         }
        }
       // Credit gate on the SUBMIT only — polling the same job must not charge twice.
       if (!pollTaskId && !(await requireCredits(req, res, CREDIT_COSTS.flashloopVideo, 'flashloop video'))) return;

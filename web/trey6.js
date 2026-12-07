@@ -5,7 +5,8 @@ const PREFIX='trey6:task:';
 const ratios=['16:9','9:16','1:1','4:3','3:4'];
 const resolutionOrder=['720p','768P','1080p','2K','4k','4K'];
 const range=(min,max)=>Array.from({length:max-min+1},(_,i)=>min+i);
-// Public /models catalog. Deliberately omit chat and all sub-720p resolutions.
+// Public /models catalog, with a conservative H3 cap after refunded 15s failures.
+// Deliberately omit chat and all sub-720p resolutions.
 const models=[
  ['nano-banana-2','Nano Banana 2',8,'1K',524288],
  ['nano-banana-pro','Nano Banana Pro',8,'1K',262144],
@@ -19,7 +20,7 @@ const models=[
  ['seedance-2.5','Seedance 2.5',[4,8,12,16,20,25,30],8,['720p','1080p'],true],
  ['seedance-2.0','Seedance 2.0',range(4,15),8,['720p','1080p','4k'],true],
  ['seedance-2.0-mini','Seedance 2.0 Mini',range(4,15),8,['720p'],true],
- ['minimax-h3','MiniMax H3',range(4,15),6,['768P','2K'],true],
+ ['minimax-h3','MiniMax H3',range(4,12),6,['768P','2K'],true],
  ['hidream-video-1.1','HiDream Video 1.1',range(5,16),5,['720p','1080p','2K','4K'],true],
  ['happyhorse','Happy Horse',[5],5,['720p'],false],
  ['kling-3-omni','Kling 3 Omni',range(3,10),5,['720p','1080p'],false,1,['16:9','9:16','1:1']],
