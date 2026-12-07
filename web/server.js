@@ -5395,6 +5395,10 @@ const SESSION_SECRET = process.env.SESSION_SECRET
   || process.env.TAVILY_API_KEY
   || process.env.DATABASE_URL
   || 'storyboard-local-session-secret';
+const trey6Frames=require('./trey6-frames').createTrey6Frames({
+  secret:process.env.SESSION_SECRET||process.env.TREY6_API_KEY?.trim(),
+  origin:process.env.TREY6_MEDIA_ORIGIN||(process.env.VERCEL_PROJECT_PRODUCTION_URL&&`https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`)
+});
 const USERS_FILE = path.join(storyPath('storyboard'), 'users.json');
 const SESSIONS_FILE = path.join(storyPath('storyboard'), 'sessions.json');
 
@@ -5927,7 +5931,8 @@ const routeRequest = async (req, res) => {
   // Strip trailing slash except root
   if (p.length > 1 && p.endsWith('/')) p = p.slice(0, -1);
   try {
-    if (p === '/api/vault-cleanup') return assetVault.handleCleanup(req, res);
+    if (p === '/api/vault-cleanup') return assetVault.handleCleanup(req,res,IS_VERCEL?deadline=>trey6Frames.cleanup(deadline):undefined);
+    if (IS_VERCEL&&p.startsWith('/api/trey6/opening/')) return await trey6Frames.handle(req,res,u);
     // --- API ---
     if (p === '/api/status') {
       const statusUser = await getUserBySessionToken(authToken(req));
@@ -7999,7 +8004,16 @@ RULES:
              const filter=`showinfo,setsar=1,scale=${w}:${h}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2,setsar=1`;
              const stderr=await new Promise((resolve,reject)=>execFile(ffmpegBin(),['-y','-i',source,'-vf',filter,'-frames:v','1','-q:v','2',jpeg],{timeout:studioTimeout(25000)},(e,stdout,stderr)=>e?reject(Error('The saved opening frame could not be decoded and normalized.')):resolve(stderr)));
              try{
-               const hosted=await uploadToImageHost(jpeg,logLine,studioTimeout(15000));
+               let hosted;
+               if(IS_VERCEL){
+                 try{
+                   const signed=await trey6Frames.save(await fsp.readFile(jpeg));
+                   const check=await fetch(signed,{method:'HEAD',redirect:'error',signal:AbortSignal.timeout(studioTimeout(10000))});
+                   if(!check.ok||!check.headers.get('content-type')?.startsWith('image/jpeg'))throw Error('The signed opening-frame route is not accessible.');
+                   hosted=signed;
+                 }catch(e){logLine(`Trey6 scene ${sceneN}: private opening-frame hosting unavailable (${e.message}); trying image hosts.`);}
+               }
+               hosted||=await uploadToImageHost(jpeg,logLine,studioTimeout(15000));
                if(!/^https:\/\//i.test(hosted))throw Error('Image hosting did not return a usable HTTPS link.');
                treyParams.image=hosted;treyParams.chainAnchor=chainAnchor?hosted:'';
              }catch{

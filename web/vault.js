@@ -96,7 +96,7 @@ function createVault(options) {
     return true;
   }
 
-  async function handleCleanup(req, res) {
+  async function handleCleanup(req, res, cleanupMedia) {
     if (req.method !== 'GET') { json(res, 405, { error: 'Method not allowed.' }); return; }
     const secret = process.env.CRON_SECRET || '';
     const expected = Buffer.from('Bearer ' + secret);
@@ -105,7 +105,9 @@ function createVault(options) {
       json(res, 401, { error: 'Unauthorized cleanup request.' }); return;
     }
     try {
-      const result = await store.purgeExpired(undefined, { limit: 2000, deadline: Date.now() + 240000 });
+      const deadline=Date.now()+240000;
+      if(cleanupMedia)await cleanupMedia(Math.min(deadline,Date.now()+30000)).catch(e=>console.warn('[vault-cleanup] Trey6 frames:',e.message));
+      const result = await store.purgeExpired(undefined, { limit: 2000, deadline });
       json(res, result.failed || result.has_more ? 503 : 200, { ok: !result.failed && !result.has_more, ...result });
     } catch { json(res, 503, { error: 'Vault cleanup could not finish. It will retry on the next scheduled run.' }); }
   }
