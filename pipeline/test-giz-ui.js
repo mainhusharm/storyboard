@@ -74,6 +74,11 @@ test('Giz model discovery, advanced controls and selections work across all stud
   await page.$$eval('details',els=>els.forEach(e=>{if(e.querySelector('[data-giz-field]'))e.open=true;}));
   const bad=await page.$$eval('[data-giz-field]',els=>els.filter(e=>{const r=e.getBoundingClientRect();return !(r.width>0&&r.width<=390);}).map(e=>e.dataset.gizField+':'+Math.round(e.getBoundingClientRect().width)));
   assert.deepEqual(bad,[]);
+  await page.select('#'+video,'trey6:seedance-2.5');
+  assert.deepEqual(await page.$$eval('#mvResolution option,#videoResolution option',opts=>opts.map(o=>o.value)),['720p','1080p'],route);
+  await page.select('#'+video,'trey6:seedance-2.0-mini');
+  assert.deepEqual(await page.$$eval('#mvResolution option,#videoResolution option',opts=>opts.map(o=>o.value)),['720p'],route);
+  assert.ok(await page.$('#'+image+' option[value="trey6:nano-banana-2"]'),route);
   await page.close();
  }
  assert.equal(posts.length,0,'discovery, edits and reload never submit provider jobs');assert.deepEqual(errors,[]);

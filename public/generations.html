@@ -161,7 +161,7 @@ async function waitForLocalJob(R,IO){
   throw new Error('local storyboard generation did not finish in time');
 }
 async function executeRun(R, IO=DEFAULT_IO){
-  if((IS_VERCEL_CLIENT||Object.keys(R.opts.giz||{}).length||R.opts.musicModel||['flama:gemini-omni-1.2-flash','mediaio:minimax-h3'].includes(R.opts.videoModel))&&IO===DEFAULT_IO)return executeCloudRun(R);
+  if((IS_VERCEL_CLIENT||Object.keys(R.opts.giz||{}).length||R.opts.musicModel||[R.opts.imageModel,R.opts.videoModel].some(m=>m?.startsWith('trey6:'))||['flama:gemini-omni-1.2-flash','mediaio:minimax-h3'].includes(R.opts.videoModel))&&IO===DEFAULT_IO)return executeCloudRun(R);
   const O=R.opts;
   const req=(path,body,opts)=>IO.call(path,body,R,opts);
   try{

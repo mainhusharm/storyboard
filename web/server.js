@@ -10,6 +10,8 @@ const { URL } = require('url');
 const { createVault } = require('./vault');
 const { MODEL: MODELSCOPE_IMAGE_MODEL, createModelscopeProvider } = require('./modelscope');
 const giz = require('./giz');
+const trey6 = require('./trey6');
+const trey6Provider = trey6.createTrey6();
 const flama = require('./flama-video');
 const mediaio = require('./mediaio-video');
 const mediaioVideo = mediaio.createMediaioVideo({ getToken: () => (process.env.MEDIAIO_API_TOKEN || '').trim(), getClientSn: () => (process.env.MEDIAIO_CLIENT_SN || '').trim(), getUploadToken: () => (process.env.MEDIAIO_MCP_TOKEN || '').trim(), timeout: studioTimeout });
@@ -1015,7 +1017,7 @@ ${concept ? concept + ' ' : ''}Scene: ${randomVisualVariation()}. Use the suppli
 function flashloopScenePlan(sceneDuration, sceneLength, videoModel) {
   const rawDur = Number(sceneDuration);
   const durMode = Number.isFinite(rawDur) && rawDur > 0 ? rawDur : 15; // 5 = 30s, 15 = ~64s, 30 = ~120s
-  const perScene = giz.sceneLengthFor(durMode, sceneLength, videoModel);
+  const perScene = trey6.is(videoModel,'video')?trey6.videoSettings(videoModel,{duration:sceneLength}).duration:giz.sceneLengthFor(durMode, sceneLength, videoModel);
   const singlePrompt = durMode <= 5;
   const targetTotal = singlePrompt ? 30 : (durMode >= 30 ? 120 : 60);
   const sceneCount = singlePrompt ? 1 : Math.max(2, Math.round(targetTotal / perScene));
@@ -1487,6 +1489,7 @@ const NARRATION_ENGINES = [
 ];
 const DEFAULT_NARRATION_ENGINE = 'fish';
 VIDEO_MODELS.push(...giz.models.filter(m=>m.kind==='video').map(m=>({id:m.id,label:m.label})));
+VIDEO_MODELS.push(...trey6.models.filter(m=>m.kind==='video'));
 for(const m of giz.models.filter(m=>m.kind==='video')) VIDEO_RATIOS[m.id]=['16:9','9:16','1:1','4:3','3:4'];
 NARRATION_ENGINES.push(...giz.models.filter(m=>m.kind==='speech').map(m=>({id:m.id,label:m.label})));
 // Fish Audio TTS: the model is passed as a custom HTTP header and the voice is
@@ -5930,7 +5933,7 @@ const routeRequest = async (req, res) => {
       } catch (e) { return sendJson(res, 200, { hasAudio: false, matchesCurrent: false, withSpeech: 0, error: e.message }); }
     }
     if (p === '/api/health' || p === '/api/ping') return sendJson(res, 200, { ok: true, vercel: IS_VERCEL, path: p, url: rawUrl, hasKey: !!API_KEY, commit: (process.env.VERCEL_GIT_COMMIT_SHA || '').slice(0, 7) || 'local', deployedAt: process.env.VERCEL_DEPLOYMENT_ID ? 'vercel' : 'local', logfare: { key: !!LOGFARE_API_KEY, lastOkAt: logfareStatus.lastOkAt, lastModel: logfareStatus.lastModel, lastError: logfareStatus.lastError }, aqua: { key: !!AQUA_API_KEY, lastOkAt: aquaStatus.lastOkAt, lastModel: aquaStatus.lastModel, lastError: aquaStatus.lastError } });
-    if (p === '/api/models') return sendJson(res, 200, { chat: MODELS, image: IMAGE_MODELS.concat([MODELSCOPE_IMAGE_MODEL, FLAMA_IMAGE_MODEL, ...XCLIS_IMAGE_MODELS.map(m => 'xclis:' + m), 'aqua:nanobanana-pro', 'aqua:agnes-image', 'aqua:qwen-image-3.0-pro', 'aqua:gpt-image-2.5-flare', 'aqua:gpt-image-2.5-sunburst'], LOGFARE_IMAGE_MODELS, NOVITA_IMAGE_MODELS.map(m => m.id),giz.models.filter(m=>m.kind==='image').map(m=>m.id)), video: VIDEO_MODELS, gizModels:giz.models, musicModels:giz.models.filter(m=>m.kind==='music').map(m=>({id:m.id,label:m.label})), voices: VOICES, languages: LANGUAGES, narrationModes: NARRATION_MODES, narrationEngines: NARRATION_ENGINES, narrationVoices: { fish: VOICES, mimo: VOICES, logfare: LOGFARE_VOICES, ...Object.fromEntries(giz.models.filter(m=>m.kind==='speech').map(m=>[m.id,(m.input.properties.voice?.enum||['female','male']).map(id=>({id,label:id}))])) }, styles: STYLE_KEYS.map(k => ({ key: k, label: STYLES[k].label })) });
+    if (p === '/api/models') return sendJson(res, 200, { chat: MODELS, image: IMAGE_MODELS.concat([MODELSCOPE_IMAGE_MODEL, FLAMA_IMAGE_MODEL, ...XCLIS_IMAGE_MODELS.map(m => 'xclis:' + m), 'aqua:nanobanana-pro', 'aqua:agnes-image', 'aqua:qwen-image-3.0-pro', 'aqua:gpt-image-2.5-flare', 'aqua:gpt-image-2.5-sunburst'], LOGFARE_IMAGE_MODELS, NOVITA_IMAGE_MODELS.map(m => m.id),giz.models.filter(m=>m.kind==='image').map(m=>m.id),trey6.models.filter(m=>m.kind==='image').map(m=>m.id)), video: VIDEO_MODELS, trey6Models:trey6.models, gizModels:giz.models, musicModels:giz.models.filter(m=>m.kind==='music').map(m=>({id:m.id,label:m.label})), voices: VOICES, languages: LANGUAGES, narrationModes: NARRATION_MODES, narrationEngines: NARRATION_ENGINES, narrationVoices: { fish: VOICES, mimo: VOICES, logfare: LOGFARE_VOICES, ...Object.fromEntries(giz.models.filter(m=>m.kind==='speech').map(m=>[m.id,(m.input.properties.voice?.enum||['female','male']).map(id=>({id,label:id}))])) }, styles: STYLE_KEYS.map(k => ({ key: k, label: STYLES[k].label })) });
 
     // --- CREDITS ---
     if (p === '/api/credits' && req.method === 'GET') {
@@ -6016,6 +6019,23 @@ const routeRequest = async (req, res) => {
 
     // Only the private durable worker may submit/poll these checkpoints. Public
     // callers submit account-owned studio jobs, never another account's task ID.
+    if(p==='/api/trey6/image'&&req.method==='POST'){
+      if(!req[STUDIO_WORKER])return sendJson(res,403,{error:'Use the authenticated studio job queue.'});
+      const body=await readBody(req),m=trey6.meta(body.model);
+      if(m?.kind!=='image')return sendJson(res,400,{error:'Unsupported Trey6 image model.'});
+      if(body.pollTask){
+        const result=await trey6Provider.poll(body.pollTask);
+        if(result.failed)return sendJson(res,502,{error:result.error});
+        return result.url?sendJson(res,200,{imageUrl:result.url}):sendJson(res,202,{pending:true,task:body.pollTask});
+      }
+      const params={...body.params};
+      trey6.shape(m.id,params);
+      if(!String(process.env.TREY6_API_KEY||'').trim())return sendJson(res,503,{error:'Set TREY6_API_KEY on the server to use Trey6.'});
+      if(body.applyVisualStyle){const identity=m.maxRefs&&params.references?.length?'Preserve the exact identity and wardrobe from the reference portraits. ':'';params.prompt=capProviderImagePrompt(applyStyle(identity+params.prompt,body.style));}
+      if(!await requireCredits(req,res,CREDIT_COSTS.flashloopI2I,'Trey6 image'))return;
+      const task=await trey6Provider.submit(m.id,params);
+      return sendJson(res,202,{pending:true,task});
+    }
     if(p==='/api/giz/media'&&req.method==='POST') {
       if(!req[STUDIO_WORKER])return sendJson(res,403,{error:'Use the authenticated studio job queue.'});
       const body=await readBody(req),m=giz.meta(body.model);
@@ -7898,7 +7918,7 @@ RULES:
       const worker = req[STUDIO_WORKER];
       if(!worker&&(body.model===mediaio.VIDEO_MODEL||String(body.pollTask||'').startsWith(mediaio.TASK_PREFIX)))return sendJson(res,409,{error:'Submit and observe Media.io videos through the saved studio job queue.'});
       if(!worker&&(body.model===flama.VIDEO_MODEL||String(body.pollTask||'').startsWith(flama.TASK_PREFIX)))return sendJson(res,409,{error:'Submit and observe Flama videos through the saved studio job queue.'});
-      if((String(body.model||'').startsWith('giz:')||String(body.pollTask||'').startsWith(giz.PREFIX))&&!worker)return sendJson(res,409,{error:'Submit and observe Giz videos through the saved studio job queue.'});
+       if((String(body.model||'').startsWith('giz:')||String(body.pollTask||'').startsWith(giz.PREFIX)||String(body.model||'').startsWith('trey6:')||String(body.pollTask||'').startsWith(trey6.PREFIX))&&!worker)return sendJson(res,409,{error:'Submit and observe these videos through the saved studio job queue.'});
       const flashVideoDir = worker ? worker.videoDir : path.join(ROOT,'video');
       const flashFramesDir = worker ? worker.framesDir : path.join(ROOT,'frames');
       const { prompt:rawPrompt = '', imageUrl = '', ratio = '9:16', resolution = '720P', chainAnchor = '', model: bodyModel = '', duration: bodyDuration = 0, pollTask: pollTaskId = '' } = body || {};
@@ -7908,7 +7928,7 @@ RULES:
       // A POLL request only carries the task id (the prompt went with the submit),
       // so the prompt check only applies when submitting a new render.
       if (!pollTaskId && !prompt) return sendJson(res, 400, { error: 'prompt required' });
-      const MODEL = [flama.VIDEO_MODEL,mediaio.VIDEO_MODEL].includes(bodyModel) || isGiz(bodyModel,'video') || isNovitaVideoModel(bodyModel) || (worker?.source==='storyboard'&&['grok-video','veo-3.1','omni-flash'].includes(bodyModel)) ? bodyModel : 'omni-flash';
+       const MODEL = [flama.VIDEO_MODEL,mediaio.VIDEO_MODEL].includes(bodyModel) || isGiz(bodyModel,'video') || trey6.is(bodyModel,'video') || isNovitaVideoModel(bodyModel) || (worker?.source==='storyboard'&&['grok-video','veo-3.1','omni-flash'].includes(bodyModel)) ? bodyModel : 'omni-flash';
       const isNov = isNovitaVideoModel(MODEL);
       const novDur = isNov ? novitaDurationFor(MODEL, Number(bodyDuration) || 8) : 0;
       const out = path.join(flashVideoDir, `flash_scene_${String(sceneN).padStart(2, '0')}.mp4`);
@@ -7916,7 +7936,12 @@ RULES:
       const characterReferences=worker?.source==='storyboard'&&body.consistency!==false
         ? (body.characters||[]).filter(c=>(body.framesData?.[0]?.characters_present||[]).includes(c.id)&&c.reference_style===body.style).map(c=>c.reference_image_url).filter(Boolean)
         : (body.referenceImages||[]);
-      if(!pollTaskId&&isGiz(MODEL,'video'))giz.shape(MODEL,{prompt,ratio,duration:Number(bodyDuration)||8,image:imageUrl||undefined,chainAnchor:chainAnchor||undefined,references:characterReferences},body.giz?.[MODEL]||{});
+       if(!pollTaskId&&isGiz(MODEL,'video'))giz.shape(MODEL,{prompt,ratio,duration:Number(bodyDuration)||8,image:imageUrl||undefined,chainAnchor:chainAnchor||undefined,references:characterReferences},body.giz?.[MODEL]||{});
+       const treyParams={prompt,ratio,resolution,duration:bodyDuration,image:imageUrl,chainAnchor,references:characterReferences};
+       if(!pollTaskId&&trey6.is(MODEL,'video')){
+         trey6.shape(MODEL,treyParams);
+         if(!String(process.env.TREY6_API_KEY||'').trim())return sendJson(res,503,{error:'Set TREY6_API_KEY on the server to use Trey6.'});
+       }
       // Credit gate on the SUBMIT only — polling the same job must not charge twice.
       if (!pollTaskId && !(await requireCredits(req, res, CREDIT_COSTS.flashloopVideo, 'flashloop video'))) return;
       return (async () => {
@@ -7973,10 +7998,14 @@ RULES:
              providerClipUrl = url;
             if (!(await download(url, out))) return sendJson(res, 500, { error: 'clip download failed' });
           } else {
-            if(isGiz(MODEL,'video')) {
+             if(isGiz(MODEL,'video')) {
                const task=await gizProvider.submit(MODEL,{prompt,ratio,duration:Number(bodyDuration)||8,image:imageUrl||undefined,chainAnchor:chainAnchor||undefined,references:characterReferences});
               return sendJson(res,202,{ok:true,pending:true,task,model:MODEL,scene:sceneN});
-            }
+             }
+             if(trey6.is(MODEL,'video')){
+               const task=await trey6Provider.submit(MODEL,treyParams);
+               return sendJson(res,202,{ok:true,pending:true,task,model:MODEL,scene:sceneN});
+             }
             // ---- phase 1: submit (and, off-Vercel, wait as before) ----
             // Anchor: chainAnchor (seamless chain) > imageUrl (scene's first frame).
             // Always re-host through ffmpeg → JPG because omni-flash's i2v asset
@@ -8098,12 +8127,13 @@ RULES:
           // Anything unknown falls back to 16:9. `resolution` (720P/1080P, sent by
           // the Make Video picker) scales the ratio-exact base dimensions — a
           // 1080P wan render is no longer downscaled back to 720P at combine.
-          const ratio = worker?.source==='storyboard'&&['16:9','9:16','1:1','4:3','3:4'].includes(body.ratio)?body.ratio:normalizeVideoRatio(body.ratio || '9:16', body.model && isNovitaVideoModel(body.model) ? body.model : 'omni-flash');
+           const ratio = trey6.is(body.model,'video')?trey6.videoSettings(body.model,body).ratio:worker?.source==='storyboard'&&['16:9','9:16','1:1','4:3','3:4'].includes(body.ratio)?body.ratio:normalizeVideoRatio(body.ratio || '9:16', body.model && isNovitaVideoModel(body.model) ? body.model : 'omni-flash');
           const DIM_BY_RATIO = {
             '16:9': [1280, 720], '9:16': [720, 1280], '1:1': [1024, 1024],
             '4:3': [1024, 768], '3:4': [768, 1024]
           };
-           const flashScale = body.model === mediaio.VIDEO_MODEL ? (body.resolution === '480P' ? 2 / 3 : 768 / 720) : normalizeVideoResolution(body.resolution) === '1080P' ? 1.5 : 1;
+            const treyHeight=trey6.is(body.model,'video')?({'720p':720,'768p':768,'1080p':1080,'2k':1440,'4k':2160})[trey6.videoSettings(body.model,body).resolution.toLowerCase()]:0;
+            const flashScale = treyHeight?treyHeight/720:body.model === mediaio.VIDEO_MODEL ? (body.resolution === '480P' ? 2 / 3 : 768 / 720) : normalizeVideoResolution(body.resolution) === '1080P' ? 1.5 : 1;
           const [w, h] = (DIM_BY_RATIO[ratio] || [1280, 720]).map(d => Math.round(d * flashScale / 2) * 2);
           fs.mkdirSync(flashVideoDir,{recursive:true});
           const clipsDir = path.join(flashVideoDir, 'flash_clips');
@@ -9020,6 +9050,7 @@ async function mixSoundtrack(video,musicUrl,volume=0.15) {
   } finally {await fsp.unlink(audio).catch(()=>{});await fsp.unlink(out).catch(()=>{});}
 }
 async function pollStudioTask(task) {
+  if(String(task).startsWith(trey6.PREFIX))return trey6Provider.poll(task);
   if(String(task).startsWith(giz.PREFIX)) { try{return await gizProvider.poll(task);}catch(e){if(e.permanent)throw e;return {pending:true,task};} }
   if (String(task).startsWith(NOVITA_TASK_PREFIX)) return novitaPollOnce(task);
   let parsed;
@@ -9035,7 +9066,7 @@ async function pollStudioTask(task) {
   } catch (e) { return {pending:true}; }
 }
 async function executeStudioStep(job, route, body) {
-   if (!['/api/giz/media','/api/storyboard','/api/char-refs','/api/images','/api/narration','/api/flashloop/generate-i2i','/api/flashloop/generate-video','/api/flashloop/combine','/api/flashloop/generate-prompt','/api/flashloop/generate-outline','/api/flashloop/generate-scene'].includes(route)) throw new Error('Invalid internal studio route');
+    if (!['/api/trey6/image','/api/giz/media','/api/storyboard','/api/char-refs','/api/images','/api/narration','/api/flashloop/generate-i2i','/api/flashloop/generate-video','/api/flashloop/combine','/api/flashloop/generate-prompt','/api/flashloop/generate-outline','/api/flashloop/generate-scene'].includes(route)) throw new Error('Invalid internal studio route');
   const runDir='studio_'+job.id+'_'+crypto.randomUUID();
   const scope={user:job.user,jobId:job.id,source:job.input.source,videoDir:path.join(ROOT,'video',runDir),framesDir:path.join(ROOT,'frames',runDir)};
   if(job.input.kind==='storyboard'){const dir=path.join(ROOT,'studio-work',runDir),storyboard=path.join(dir,'storyboard');scope.storyPaths={frames:scope.framesDir,video:scope.videoDir,storyboard,framesJson:path.join(storyboard,'frames.json'),charsJson:path.join(storyboard,'characters.json')};}

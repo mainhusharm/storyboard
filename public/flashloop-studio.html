@@ -468,7 +468,7 @@ let sceneLen = 8; // seconds per scene (from the dropdown / server response)
 
 // Carry the creating studio through every request, including serverless polls.
 function vaultPayload(payload) {
-  return { ...(window.SBModelscope?.payload()||{}),...(window.SBGiz?.payload()||{}), ...((payload.model === 'modelscope:qwen-image-2.1'||payload.model?.startsWith('giz:')||payload.imageModel?.startsWith('giz:')) ? { referenceImages: getRefs().map(ref => ref.imageUrl).filter(Boolean) } : {}), ...payload, source: source === 'sjinn' ? 'sjinn' : 'flashloop', title: payload.title || $('storyTitle').value.trim() || scriptTitle || name || ($('idea').value || '').trim().slice(0, 100) || 'Studio creation' };
+  return { ...(window.SBModelscope?.payload()||{}),...(window.SBGiz?.payload()||{}), ...((payload.model === 'modelscope:qwen-image-2.1'||[payload.model,payload.imageModel].some(m=>/^(giz|trey6):/.test(m||''))) ? { referenceImages: getRefs().map(ref => ref.imageUrl).filter(Boolean) } : {}), ...payload, source: source === 'sjinn' ? 'sjinn' : 'flashloop', title: payload.title || $('storyTitle').value.trim() || scriptTitle || name || ($('idea').value || '').trim().slice(0, 100) || 'Studio creation' };
 }
 
 
@@ -576,7 +576,7 @@ function syncSceneLength() {
   if (!d || !sl) return;
   const single = d.value === '5';
   const wanted=Number(sl.value)||8;
-  const per=window.SBGiz?.videoSettings(wanted)?.duration??wanted;
+  const per=window.SBTrey6?.duration(wanted)??window.SBGiz?.videoSettings(wanted)?.duration??wanted;
   d.querySelector('[value="15"]').textContent='~1 min ('+Math.max(2,Math.round(60/per))+' scenes at '+per+'s each)';
   d.querySelector('[value="30"]').textContent='~2 min ('+Math.max(2,Math.round(120/per))+' scenes at '+per+'s each)';
   if (single) {
@@ -771,12 +771,13 @@ function mvDuration(){
 }
 function plannedClipDuration(){
   const want=Number($('sceneLength').value)||8;
-  return window.SBGiz?.videoSettings(want)?.duration??want;
+  return window.SBTrey6?.duration(want)??window.SBGiz?.videoSettings(want)?.duration??want;
 }
 function syncMvDuration(){
   const v=$('mvModel').value, d=$('mvDuration');
   if(!d)return;
   const n=Number(d.value)||8;
+  if(v.startsWith('trey6:')){$('sceneLength').value=d.value;return;}
   if(v==='omni-flash') d.value='8';
   else if(isMediaioVideo()) d.value='15';
   else if(isFlamaVideo()) d.value=String(Math.max(3,Math.min(15,n)));
@@ -818,14 +819,15 @@ function mvSummaryText(){
   const want=mvDuration();
   let dur=want;
   const gizVideo=window.SBGiz?.videoSettings(want);
-  if(gizVideo) dur=gizVideo.duration;
+  if(window.SBTrey6?.video())dur=window.SBTrey6.duration(want);
+  else if(gizVideo) dur=gizVideo.duration;
   else if(v==='omni-flash') dur=8;
   else if(isMediaioVideo()) dur=15;
   else if(isFlamaVideo()) dur=Math.max(3,Math.min(15,want));
   else if(v.startsWith('wan3.0')) dur=[1,2,3,4,5,10,15,20,25,30].reduce((b,a)=>Math.abs(a-want)<Math.abs(b-want)?a:b,5);
   else if(!v.startsWith('giz:')) dur=Math.max(1,Math.min(15,want));
   const r=$('ratio').value;
-  const px=gizVideo ? gizVideo.size : isMediaioVideo() ? '768p, image-to-video' : isFlamaVideo() ? $('mvResolution').value.toLowerCase() : ({ '16:9':'1280×720','9:16':'720×1280','1:1':'1024×1024','4:3':'1024×768','3:4':'768×1024' }[r]||r);
+  const px=gizVideo ? gizVideo.size : window.SBTrey6?.video() ? $('mvResolution').value : isMediaioVideo() ? '768p, image-to-video' : isFlamaVideo() ? $('mvResolution').value.toLowerCase() : ({ '16:9':'1280×720','9:16':'720×1280','1:1':'1024×1024','4:3':'1024×768','3:4':'768×1024' }[r]||r);
   const n=scenes.length||0;
   const tot=Math.round(n*dur/60*10)/10;
   return `${n} scene${n===1?'':'s'} · ${model} · ${dur}s per scene · ${r} (${px}) · ≈${tot} min final film`;
@@ -849,6 +851,7 @@ async function studioApi(url, options={}) {
   return j;
 }
 function displayStudioJob(j) {
+  const firstDisplay=$('scriptContainer').dataset.gizJob!==j.id;
   if($('scriptContainer').dataset.gizJob!==j.id&&(j.options?.model==='flama:gemini-omni-1.2-flash'||j.kind==='film'&&j.options?.model?.startsWith('giz:'))){
     if(j.options.ratio)$('ratio').value=j.options.ratio;
     if(j.options.resolution)$('mvResolution').value=j.options.resolution;
@@ -856,6 +859,12 @@ function displayStudioJob(j) {
     if(length){for(const id of ['mvDuration','sceneLength']){const el=$(id);if(!Array.from(el.options).some(o=>o.value===String(length)))el.add(new Option(length+'s',length));el.value=length;}}
   }
   if($('scriptContainer').dataset.gizJob!==j.id&&j.options&&j.kind!=='prompt'){window.SBGiz?.restore(j.options);$('scriptContainer').dataset.gizJob=j.id;for(const [id,key]of [['mvModel','model'],['i2iModel','imageModel']])if(Array.from($(id).options).some(o=>o.value===j.options[key])){$(id).value=j.options[key];$(id).dispatchEvent(new Event('change'));}}
+  if(firstDisplay&&j.kind==='film'&&j.options?.model?.startsWith('trey6:')&&window.SBTrey6?.video()){
+    if(j.options.ratio)$('ratio').value=j.options.ratio;
+    if(j.options.resolution)$('mvResolution').value=j.options.resolution;
+    if(j.script?.sceneLength)$('mvDuration').value=j.script.sceneLength;
+    syncMvEngine();
+  }
   $('outputPanel').classList.add('visible');
   $('makeVideoSection').style.display='block';
   $('btnGenerate').disabled=j.kind==='prompt'&&studioActive(j);
@@ -997,7 +1006,8 @@ $('btnMakeVideo').onclick=async()=>{
   const engine=$('mvModel').value;
   let perScene=mvDuration();
   const gizVideo=window.SBGiz?.videoSettings(perScene);
-  if(gizVideo)perScene=gizVideo.duration;
+  if(window.SBTrey6?.video())perScene=window.SBTrey6.duration(perScene);
+  else if(gizVideo)perScene=gizVideo.duration;
   else if(engine==='omni-flash')perScene=8;
   else if(isMediaioVideo())perScene=15;
   else if(isFlamaVideo())perScene=Math.max(3,Math.min(15,perScene));

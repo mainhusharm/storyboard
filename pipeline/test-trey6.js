@@ -1,0 +1,45 @@
+'use strict';
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const trey6=require('../web/trey6');
+const storyboard=require('../web/storyboard-jobs');
+const {validateInput}=require('../web/studio-jobs');
+
+test('Trey6 exposes media only and never submits 480p',()=>{
+ const image='trey6:nano-banana-pro';
+ assert.equal(trey6.models.filter(m=>m.kind==='image').length,8);
+ const videos=trey6.models.filter(m=>m.kind==='video');assert.equal(videos.length,8);
+ for(const m of videos){assert.equal(m.resolutions.some(r=>/480/i.test(r)),false);assert.ok(m.resolutions.includes(trey6.shape(m.id,{prompt:'Scene',resolution:'480p'}).resolution));}
+ assert.deepEqual(trey6.shape(image,{prompt:'Person',ratio:'1:1',references:['https://fixture.test/person.png']}),{model:'nano-banana-pro',prompt:'Person',aspect_ratio:'1:1',resolution:'1K',image_urls:['https://fixture.test/person.png']});
+ assert.equal(trey6.shape('trey6:gptimg2',{prompt:'Person',references:['https://fixture.test/person.png']}).image_urls,undefined);
+ assert.deepEqual(trey6.shape('trey6:minimax-h3',{prompt:'Walk',duration:15,ratio:'9:16',image:'https://fixture.test/image.png',chainAnchor:'https://fixture.test/end.png',resolution:'2K'}),{model:'minimax-h3',prompt:'Walk',aspect_ratio:'9:16',resolution:'2K',duration:15,start_frame:'https://fixture.test/end.png'});
+});
+
+test('Trey6 submits once, polls the same task, and does not expose credentials',async()=>{
+ const calls=[];
+ const provider=trey6.createTrey6({getKey:()=> 'mock-key',fetchImpl:async(url,options)=>{
+  calls.push({url,method:options.method});assert.equal(options.headers.Authorization,'Bearer mock-key');
+  if(calls.length===1)return Response.json({taskId:'original-123'});
+  if(calls.length===2)throw Error('connection lost');
+  return Response.json({status:'succeeded',url:'https://fixture.test/clip.mp4'});
+ }});
+ const id=await provider.submit('trey6:seedance-2.5',{prompt:'A forest'});
+ assert.deepEqual(await provider.poll(id),{pending:true});assert.equal((await provider.poll(id)).url,'https://fixture.test/clip.mp4');
+ assert.deepEqual(calls.map(c=>c.method),['POST','GET','GET']);assert.equal(calls[1].url,calls[2].url);
+ await assert.rejects(provider.poll('trey6:task:../models'),/Invalid/);
+});
+
+test('saved Storyboard and Flashloop/SJinn jobs preserve selected Trey6 models and valid settings',async()=>{
+ const videoModel='trey6:seedance-2.5',imageModel='trey6:nano-banana-2';
+ const input=storyboard.validate({videoModel,imageModel,mode:'videos',clipDuration:25,resolution:'480P',framesData:[{frame:1,animation_prompt:'Move',generated_image_url:'https://fixture.test/scene.png'}]});
+ assert.equal(input.clipDuration,25);assert.equal(input.framesData[0].duration_sec,25);assert.equal(input.resolution,'720p');
+ for(const source of ['flashloop','sjinn']){
+  const job=validateInput({kind:'film',source,model:videoModel,imageModel,scenes:[{imagePrompt:'Still',videoPrompt:'Move'}],duration:25,resolution:'1080P'});
+  assert.equal(job.duration,25);assert.equal(job.resolution,'1080p');assert.equal(job.model,videoModel);
+ }
+ const board=storyboard.validate({mode:'images',imageModel,framesData:[{frame:1,image_prompt:'Still'}]});
+ const job={input:board};storyboard.initialize(job);
+ const op=storyboard.next(job);assert.equal(op.kind,'frame-image');
+ const result=await storyboard.execute(job,op,async(j,route,body)=>{assert.equal(route,'/api/trey6/image');assert.equal(body.model,imageModel);return {pending:true,task:'trey6:task:img'};});
+ storyboard.apply(job,op,result);assert.equal(storyboard.next(job).kind,'frame-image-poll');
+});

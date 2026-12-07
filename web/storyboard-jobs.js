@@ -2,6 +2,7 @@
 // A Storyboard film advances one checkpoint per private queue delivery.
 const copy=v=>JSON.parse(JSON.stringify(v));
 const giz=require('./giz');
+const trey6=require('./trey6');
 const flama=require('./flama-video');
 const mediaio=require('./mediaio-video');
 const bad=m=>Object.assign(Error(m),{statusCode:400});
@@ -22,7 +23,10 @@ function validate(body){
  for(const c of characters){if(!/^[\p{L}\p{N} _-]{1,100}$/u.test(String(c.id||'')))throw bad('Invalid character ID.');c.reference_image_url=url(c.reference_image_url);delete c.gizTask;}
  const script=text(body.script,60000);if(!frames.length&&script.trim().length<10)throw bad('Paste a story script first.');
  if(body.style&&!styles.includes(body.style))throw bad('Select a supported visual style.');
-   const videoModel=text(body.videoModel,100)||'omni-flash',isFlama=videoModel===flama.VIDEO_MODEL,isMediaio=videoModel===mediaio.VIDEO_MODEL;if(!isMediaio&&!isFlama&&!['grok-video','veo-3.1','omni-flash','wan3.0-video-prime','wan3.0-video-standard','wan3.0-video','wan2.7-t2v','wan2.1-t2v-turbo','wan2.1-t2v-plus','wan2.7-i2v','wan2.1-i2v-turbo','wan2.1-i2v-plus'].includes(videoModel)&&giz.meta(videoModel)?.kind!=='video')throw bad('Unsupported video model.');
+   const videoModel=text(body.videoModel,100)||'omni-flash',isFlama=videoModel===flama.VIDEO_MODEL,isMediaio=videoModel===mediaio.VIDEO_MODEL;
+   const treyVideo=trey6.is(videoModel,'video')?trey6.videoSettings(videoModel,{...body,duration:body.clipDuration}):null;
+   if(!treyVideo&&!isMediaio&&!isFlama&&!['grok-video','veo-3.1','omni-flash','wan3.0-video-prime','wan3.0-video-standard','wan3.0-video','wan2.7-t2v','wan2.1-t2v-turbo','wan2.1-t2v-plus','wan2.7-i2v','wan2.1-i2v-turbo','wan2.1-i2v-plus'].includes(videoModel)&&giz.meta(videoModel)?.kind!=='video')throw bad('Unsupported video model.');
+   if(String(body.imageModel||'').startsWith('trey6:')&&!trey6.is(body.imageModel,'image'))throw bad('Unsupported Trey6 image model.');
   if(body.musicModel&&giz.meta(body.musicModel)?.kind!=='music')throw bad('Unsupported music model.');
   if(String(body.imageModel||'').startsWith('giz:')&&giz.meta(body.imageModel)?.kind!=='image')throw bad('Unsupported Giz image model.');
   if(String(body.narrationEngine||'').startsWith('giz:')&&giz.meta(body.narrationEngine)?.kind!=='speech')throw bad('Unsupported Giz narration model.');
@@ -33,14 +37,15 @@ function validate(body){
    const gizVideo=giz.meta(videoModel)?.kind==='video';
    if(isMediaio&&mode==='videos'&&frames.some(f=>targets.includes(f.frame)&&!f.generated_image_url))throw bad('Generate the scene images before rendering videos with Media.io MiniMax H3.');
    if((isFlama||isMediaio||gizVideo)&&['full','videos'].includes(mode))for(const f of frames)if((mode==='full'&&!f.clip_url)||(mode==='videos'&&targets.includes(f.frame)))f.duration_sec=isMediaio?mediaio.DURATION:isFlama?flama.durationFor(f.duration_sec):giz.videoDuration(videoModel,f.duration_sec,gizOptions[videoModel]);
+   if(treyVideo&&['full','videos'].includes(mode))for(const f of frames)if((mode==='full'&&!f.clip_url)||(mode==='videos'&&targets.includes(f.frame)))f.duration_sec=treyVideo.duration;
   const onlyCharacters=Array.isArray(body.onlyCharacters)?body.onlyCharacters.map(String):characters.map(c=>c.id);
   if(mode==='references')for(const c of characters)if(onlyCharacters.includes(c.id)){c.reference_image_url='';delete c.gizTask;}
   if(mode==='images')for(const f of frames)if(targets.includes(f.frame)){f.generated_image_url='';f.clip_url='';}
   if(mode==='videos')for(const f of frames)if(targets.includes(f.frame))f.clip_url='';
   const voiceUrls={};for(const f of frames)if(body.voiceUrls?.[f.frame])voiceUrls[f.frame]=url(body.voiceUrls[f.frame]);
  return {kind:'storyboard',source:'storyboard',mode,script,model:text(body.model||body.chatModel,100)||'gemini-2.5-pro',title:text(body.title||script.split('\n').find(s=>s.trim()),160).replace(/^#+\s*/,'' )||'Storyboard film',
-   style:body.style||'cinematic',videoModel,imageModel:text(body.imageModel,100)||'nano-banana-pro',duration:Math.max(10,Math.min(600,Number(body.duration)||120)),clipDuration:isMediaio?mediaio.DURATION:isFlama?flama.durationFor(body.clipDuration):gizVideo?giz.videoDuration(videoModel,body.clipDuration,gizOptions[videoModel]):Math.max(1,Math.min(30,Number(body.clipDuration)||6)),
-   ratio:isMediaio?mediaio.ratioFor(body.ratio):isFlama?flama.ratioFor(body.ratio):['16:9','9:16','1:1','4:3','3:4'].includes(body.ratio)?body.ratio:'16:9',resolution:isMediaio?mediaio.RESOLUTION:body.resolution==='1080P'||(isFlama&&!body.resolution)?'1080P':'720P',look:text(body.look,6000),voice:text(body.voice,100)||'female',language:text(body.language,20)||'en',
+   style:body.style||'cinematic',videoModel,imageModel:text(body.imageModel,100)||'nano-banana-pro',duration:Math.max(10,Math.min(600,Number(body.duration)||120)),clipDuration:treyVideo?.duration??(isMediaio?mediaio.DURATION:isFlama?flama.durationFor(body.clipDuration):gizVideo?giz.videoDuration(videoModel,body.clipDuration,gizOptions[videoModel]):Math.max(1,Math.min(30,Number(body.clipDuration)||6))),
+    ratio:treyVideo?.ratio??(isMediaio?mediaio.ratioFor(body.ratio):isFlama?flama.ratioFor(body.ratio):['16:9','9:16','1:1','4:3','3:4'].includes(body.ratio)?body.ratio:'16:9'),resolution:treyVideo?.resolution??(isMediaio?mediaio.RESOLUTION:body.resolution==='1080P'||(isFlama&&!body.resolution)?'1080P':'720P'),look:text(body.look,6000),voice:text(body.voice,100)||'female',language:text(body.language,20)||'en',
     narrationMode:body.narrationMode==='prompt'?'prompt':'tts',narrationEngine:text(body.narrationEngine,40)||'fish',narrVolume:body.narrVolume,origVolume:body.origVolume,narrationUrl:body.narrationMode==='prompt'?'':url(body.narrationUrl),consistency:body.consistency!==false,chained:body.chainContinuity!==false,
    targets,onlyCharacters,voiceUrls,giz:gizOptions,musicModel:body.musicModel||'',musicUrl:url(body.musicUrl),musicVolume:Math.max(0,Math.min(1,Number(body.musicVolume??0.15))),modelscope:body.modelscope&&typeof body.modelscope==='object'?copy(body.modelscope):undefined,characters,framesData:frames,scenes:frames.map(f=>({imageUrl:f.generated_image_url}))};
 }
@@ -64,6 +69,10 @@ function label(j,op){const names={board:'Planning storyboard',reference:'Charact
 async function execute(j,op,run){
   if(op.kind==='phase-complete')return {ok:true};
   const I=j.input,B=j.board,f=B.frames[op.i],s=j.scenes[op.i],common={...I,characters:B.characters,framesData:f?[f]:B.frames};
+  if(trey6.is(I.imageModel,'image')){
+    if(op.kind.startsWith('reference')){const c=B.characters[op.i];return run(j,'/api/trey6/image',{model:I.imageModel,style:I.style,applyVisualStyle:true,pollTask:c.gizTask,params:{prompt:c.reference_prompt||c.description,ratio:'1:1'}});}
+    if(op.kind.startsWith('frame-image'))return run(j,'/api/trey6/image',{model:I.imageModel,style:I.style,applyVisualStyle:true,pollTask:s.imageTask,params:{prompt:f.image_prompt,ratio:I.ratio,references:I.consistency?B.characters.filter(c=>f.characters_present?.includes(c.id)&&c.reference_style===I.style).map(c=>c.reference_image_url).filter(Boolean):[]}});
+  }
   if(op.kind.startsWith('reference')&&giz.meta(I.imageModel)?.kind==='image')return run(j,'/api/giz/media',{...common,model:I.imageModel,pollTask:B.characters[op.i].gizTask||'',params:{prompt:B.characters[op.i].reference_prompt||B.characters[op.i].description,ratio:'1:1'},referencePortrait:true,applyVisualStyle:true});
   if(op.kind.startsWith('frame-image')&&giz.meta(I.imageModel)?.kind==='image')return run(j,'/api/giz/media',{...common,model:I.imageModel,pollTask:s.imageTask||'',params:{prompt:f.image_prompt,ratio:I.ratio,references:I.consistency?B.characters.filter(c=>(f.characters_present||[]).includes(c.id)&&c.reference_style===I.style).map(c=>c.reference_image_url).filter(Boolean):[]},applyVisualStyle:true});
   if(op.kind.startsWith('narrate')&&giz.meta(I.narrationEngine)?.kind==='speech')return run(j,'/api/giz/media',{...common,model:I.narrationEngine,pollTask:s.voiceTask||'',params:{text:[f.narration,f.dialogue].filter(Boolean).join('\n'),voice:I.voice,language:I.language}});
@@ -80,10 +89,10 @@ function apply(j,op,r){
   if(op.kind==='phase-complete'){j.status='completed';j.result={phase:j.input.mode,voiceUrls:Object.fromEntries(j.scenes.map((s,i)=>[j.board.frames[i].frame,s.voice]).filter(([,v])=>v))};return;}
  const s=j.scenes[op.i],f=j.board.frames[op.i];
   if(r.ok===false||r.error)throw Error(r.error||r.errors?.map(e=>e.message).filter(Boolean).join('; ')||'Storyboard step failed.');
-  if(op.kind.startsWith('reference')&&giz.meta(j.input.imageModel)?.kind==='image'){
+   if(op.kind.startsWith('reference')&&(giz.meta(j.input.imageModel)?.kind==='image'||trey6.is(j.input.imageModel,'image'))){
     const c=j.board.characters[op.i];if(r.pending){c.gizTask=r.task;return;}if(!r.imageUrl)throw Error('Giz reference has no media URL.');c.reference_image_url=r.imageUrl;c.reference_style=j.input.style;delete c.gizTask;return;
   }
-  if(op.kind.startsWith('frame-image')&&giz.meta(j.input.imageModel)?.kind==='image'){
+   if(op.kind.startsWith('frame-image')&&(giz.meta(j.input.imageModel)?.kind==='image'||trey6.is(j.input.imageModel,'image'))){
     if(r.pending){s.imageTask=r.task;return;}if(!r.imageUrl)throw Error('Giz image has no media URL.');s.image=r.imageUrl;s.imageTask='';s.stage='image-ready';f.generated_image_url=s.image;f.generated_image_urls=r.urls;return;
   }
   if(op.kind.startsWith('narrate')&&giz.meta(j.input.narrationEngine)?.kind==='speech'){

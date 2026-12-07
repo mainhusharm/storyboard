@@ -5,6 +5,7 @@ const crypto = require('node:crypto');
 const TERMINAL = new Set(['completed', 'failed', 'cancelled']);
 const storyboardFlow=require('./storyboard-jobs');
 const giz=require('./giz');
+const trey6=require('./trey6');
 const flama=require('./flama-video');
 const mediaio=require('./mediaio-video');
 const TTL = 7 * 86400000;
@@ -98,8 +99,8 @@ function validateInput(body) {
     const text=(v,n)=>String(v||'').slice(0,n);
     if (!text(body.idea,30000).trim() && !text(body.name||body.slug,160).trim()) throw fail('Describe your scene or select a trend.');
     const duration=Number(body.duration)>0?Number(body.duration):15;
-    const videoModel=giz.meta(body.videoModel)?.kind==='video'?body.videoModel:undefined;
-    const sceneLength=giz.sceneLengthFor(duration,body.sceneLength,videoModel);
+    const videoModel=giz.meta(body.videoModel)?.kind==='video'||trey6.is(body.videoModel,'video')?body.videoModel:undefined;
+    const sceneLength=trey6.is(videoModel,'video')?trey6.videoSettings(videoModel,{duration:body.sceneLength}).duration:giz.sceneLengthFor(duration,body.sceneLength,videoModel);
     const totalScenes=duration<=5?1:Math.max(2,Math.round((duration>=30?120:60)/sceneLength));
     return {kind,source:body.source==='sjinn'?'sjinn':'flashloop',title:text(body.title||body.name||body.idea,160)||'Studio script',
       name:text(body.name,160),slug:text(body.slug,200),idea:text(body.idea,30000),tagline:text(body.tagline,1000),trendThumbnail:text(body.trendThumbnail,3000),
@@ -113,7 +114,9 @@ function validateInput(body) {
   const model = text(body.model, 100);
   const isMediaio = kind==='film' && model===mediaio.VIDEO_MODEL;
   const isFlama = kind==='film' && model===flama.VIDEO_MODEL;
-  if (kind==='film' && !isMediaio && !isFlama && !['omni-flash','wan3.0-video-prime','wan3.0-video','wan2.7-t2v','wan2.1-t2v-turbo','wan2.1-t2v-plus','wan2.7-i2v','wan2.1-i2v-turbo','wan2.1-i2v-plus'].includes(model)&&giz.meta(model)?.kind!=='video') throw fail('Unsupported video model.');
+  const treyVideo=kind==='film'&&trey6.is(model,'video')?trey6.videoSettings(model,{...body,ratio:body.ratio||'9:16'}):null;
+  if (kind==='film' && !treyVideo && !isMediaio && !isFlama && !['omni-flash','wan3.0-video-prime','wan3.0-video','wan2.7-t2v','wan2.1-t2v-turbo','wan2.1-t2v-plus','wan2.7-i2v','wan2.1-i2v-turbo','wan2.1-i2v-plus'].includes(model)&&giz.meta(model)?.kind!=='video') throw fail('Unsupported video model.');
+  if(String(body.imageModel||'').startsWith('trey6:')&&!trey6.is(body.imageModel,'image'))throw fail('Unsupported Trey6 image model.');
   if(body.musicModel&&giz.meta(body.musicModel)?.kind!=='music')throw fail('Unsupported music model.');
   if(body.narrationEngine&&giz.meta(body.narrationEngine)?.kind!=='speech')throw fail('Studio spoken narration needs a supported Giz speech model.');
   const gizOptions=giz.options(body.giz||{});
@@ -129,8 +132,8 @@ function validateInput(body) {
   }
   return { story, kind, scenes, source: body.source === 'sjinn' ? 'sjinn' : 'flashloop', title: text(body.title,160) || 'Finished film', model,
     giz:gizOptions,musicModel:body.musicModel||'',musicUrl:media(body.musicUrl),musicVolume:Math.max(0,Math.min(1,Number(body.musicVolume??0.15))),narrationEngine:body.narrationEngine||'',
-    imageModel: text(body.imageModel,100) || 'seedream-5', ratio: isMediaio ? mediaio.ratioFor(body.ratio || '9:16') : isFlama ? flama.ratioFor(body.ratio || '9:16') : ['9:16','16:9','1:1','4:3','3:4'].includes(body.ratio) ? body.ratio : '9:16',
-    resolution: isMediaio ? mediaio.RESOLUTION : body.resolution === '1080P' || (isFlama && !body.resolution) ? '1080P' : '720P', duration: isMediaio ? mediaio.DURATION : isFlama ? flama.durationFor(body.duration) : gizVideo ? giz.videoDuration(model,body.duration,gizOptions[model]) : Math.max(1,Math.min(30,Number(body.duration)||8)), chained: body.chained !== false,
+    imageModel: text(body.imageModel,100) || 'seedream-5', ratio: treyVideo?.ratio??(isMediaio ? mediaio.ratioFor(body.ratio || '9:16') : isFlama ? flama.ratioFor(body.ratio || '9:16') : ['9:16','16:9','1:1','4:3','3:4'].includes(body.ratio) ? body.ratio : '9:16'),
+    resolution: treyVideo?.resolution??(isMediaio ? mediaio.RESOLUTION : body.resolution === '1080P' || (isFlama && !body.resolution) ? '1080P' : '720P'), duration: treyVideo?.duration??(isMediaio ? mediaio.DURATION : isFlama ? flama.durationFor(body.duration) : gizVideo ? giz.videoDuration(model,body.duration,gizOptions[model]) : Math.max(1,Math.min(30,Number(body.duration)||8))), chained: body.chained !== false,
     refImageUrl: media(body.refImageUrl), referenceImages: (Array.isArray(body.referenceImages) ? body.referenceImages : []).slice(0,10).map(media),
     modelscope: body.modelscope && typeof body.modelscope === 'object' ? copy(body.modelscope) : undefined,
     trendName: text(body.trendName,160), tagline: text(body.tagline,1000), slug:text(body.slug,200), sceneIndex:Math.max(0,Number(body.sceneIndex)||0) };
@@ -140,7 +143,7 @@ function publicJob(j) {
   return { id:j.id, kind:j.input.kind||'film', source:j.input.source, title:j.input.title, status:j.status, createdAt:j.createdAt, updatedAt:j.updatedAt,
     sceneCount:j.scenes.length, completedScenes:j.scenes.filter(s => j.input.kind==='prompt'?s.draft:j.input.kind==='image'?s.image:s.clip).length, message:j.message, error:j.error,
     scenes:j.scenes.map((s,i) => ({ scene:i+1, imageUrl:s.image, clip_url:s.clip, chain_image_url:s.chain, status:s.stage })),
-     options:{giz:j.input.giz,musicModel:j.input.musicModel,musicVolume:j.input.musicVolume,narrationEngine:j.input.narrationEngine,model:j.input.model,imageModel:j.input.imageModel,...(j.input.model===flama.VIDEO_MODEL||giz.meta(j.input.model)?.kind==='video'?{ratio:j.input.ratio,resolution:j.input.resolution}:{})},result:j.result, script:j.input.kind==='film'?{scenes:j.input.scenes,title:j.input.title,sceneLength:j.input.duration}:j.input.kind==='image'?j.input.story:undefined, logs:j.logs, background:true };
+     options:{giz:j.input.giz,musicModel:j.input.musicModel,musicVolume:j.input.musicVolume,narrationEngine:j.input.narrationEngine,model:j.input.model,imageModel:j.input.imageModel,...(j.input.model===flama.VIDEO_MODEL||giz.meta(j.input.model)?.kind==='video'||trey6.is(j.input.model,'video')?{ratio:j.input.ratio,resolution:j.input.resolution}:{})},result:j.result, script:j.input.kind==='film'?{scenes:j.input.scenes,title:j.input.title,sceneLength:j.input.duration}:j.input.kind==='image'?j.input.story:undefined, logs:j.logs, background:true };
 }
 function createStudioJobs({ store, publish, execute, pollImage, now = Date.now, leaseMs = 330000 }) {
   const note = (j, message) => { j.message = message; j.logs.push(message); j.logs = j.logs.slice(-120); };
@@ -167,7 +170,8 @@ function createStudioJobs({ store, publish, execute, pollImage, now = Date.now, 
     }
     const s = j.scenes[i];
     const anchor = j.input.chained && i > 0 ? j.scenes[i-1].chain : '';
-    const hasOpening = s.image || anchor || (giz.meta(j.input.model)?.kind==='video'&&giz.usesVideoOpening(j.input.giz?.[j.input.model]));
+    const trey=trey6.meta(j.input.model);
+    const hasOpening = s.image || anchor || (trey?.kind==='video'&&!trey.frames&&!trey.maxRefs) || (giz.meta(j.input.model)?.kind==='video'&&giz.usesVideoOpening(j.input.giz?.[j.input.model]));
     const kind = s.task ? 'video-poll' : (s.imageTask ? 'image-poll' : (!hasOpening ? 'image' : 'video'));
     return {kind,i,anchor,key:kind+':'+i};
   }
@@ -203,6 +207,10 @@ function createStudioJobs({ store, publish, execute, pollImage, now = Date.now, 
         result=await execute(claimed,'/api/flashloop/generate-scene',{...input,sceneIndex:op.i+1,sceneBeat:beat.summary||beat.title||'',sceneTitle:beat.title||'',prevBeat:previous.summary||previous.title||''});
       }
       else if (op.kind==='image-poll') result = await pollImage(scene.imageTask);
+      else if (op.kind==='image'&&trey6.is(input.imageModel,'image')){
+        const r=await execute(claimed,'/api/trey6/image',{model:input.imageModel,params:{prompt:input.scenes[op.i].imagePrompt,ratio:input.ratio,references:[input.refImageUrl,...(input.referenceImages||[])]}});
+        result={...r,taskUrl:r.task};
+      }
       else if (op.kind==='image') result = await execute(claimed, '/api/flashloop/generate-i2i', {...base, model:input.imageModel,prompt:input.scenes[op.i].imagePrompt,refImageUrl:input.refImageUrl,referenceImages:input.referenceImages,modelscope:input.modelscope,trendName:input.trendName,tagline:input.tagline,slug:input.slug});
       else if (op.kind==='video' || op.kind==='video-poll') result = await execute(claimed, '/api/flashloop/generate-video', {...base,scene:op.i+1,prompt:input.scenes[op.i].videoPrompt,imageUrl:scene.image,chainAnchor:op.anchor,pollTask:scene.task||'',referenceImages:input.referenceImages});
       else if (op.kind==='normalize') result = await execute(claimed, '/api/flashloop/combine', {...base,scenes:[op.i+1],clipUrls:[scene.clip],normalizeOnly:true});

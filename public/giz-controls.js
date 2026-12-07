@@ -138,6 +138,34 @@
   }
   fetch('/api/models').then(r=>r.json()).then(data=>{
     models=data.gizModels||[];
+    const treyModels=data.trey6Models||[];
+    const video=get('mvModel')||get('videoModel'),resolution=get('mvResolution')||get('videoResolution'),length=get('mvDuration')||get('clipDuration');
+    const treyVideo=()=>treyModels.find(m=>m.kind==='video'&&m.id===video?.value);
+    window.SBTrey6={video:treyVideo,duration:want=>{const m=treyVideo();return m?.durations.reduce((a,b)=>Math.abs(b-want)<Math.abs(a-want)?b:a);}};
+    for(const [id,kind] of entries){
+      const el=get(id);if(!el)continue;
+      const append=()=>{for(const m of treyModels.filter(m=>m.kind===kind)){
+        const option=[...el.options].find(o=>o.value===m.id);
+        if(!option)el.add(new Option(m.label,m.id));else if(option.text!==m.label)option.text=m.label;
+      }};
+      new MutationObserver(append).observe(el,{childList:true});append();
+    }
+    let previous;
+    const syncTrey=()=>{
+      const m=treyVideo();
+      if(previous){for(const [el,nodes,value]of previous){el.replaceChildren(...nodes);el.value=value;}previous=null;}
+      if(!m)return;
+      const controls=[resolution,length,get('ratio'),get('sceneLength')].filter(el=>el?.tagName==='SELECT');
+      previous=controls.map(el=>[el,[...el.options].map(o=>o.cloneNode(true)),el.value]);
+      if(resolution){resolution.replaceChildren(...m.resolutions.map(r=>new Option(r,r)));resolution.disabled=false;resolution.value=m.resolutions.find(r=>r.toLowerCase()==='1080p')||m.resolutions[0];}
+      if(length?.tagName==='SELECT'){length.replaceChildren(...m.durations.map(d=>new Option(d+'s',d)));length.value=m.defaultDuration;}
+      const sceneLength=get('sceneLength');if(sceneLength){sceneLength.replaceChildren(...[...new Set([...m.durations,30])].map(d=>new Option(d+'s',d)));sceneLength.value=m.defaultDuration;}
+      if(length&&length.tagName!=='SELECT')length.value=m.defaultDuration;
+      const ratio=get('ratio');if(ratio){const current=ratio.value;ratio.replaceChildren(...m.ratios.map(r=>new Option(r,r)));ratio.value=m.ratios.includes(current)?current:'16:9';}
+    };
+    video?.addEventListener('change',syncTrey,true);
+    document.addEventListener('trey6-video-restore',syncTrey);
+    if(treyVideo())syncTrey();
     migrate();persist();
     addAudioSelectors();
     // The Storyboard narration dropdown hosts Giz speech models too — give them the same advanced controls.
