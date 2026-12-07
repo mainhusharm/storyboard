@@ -12,6 +12,7 @@ let mediaioSubmits=0;const mediaioPolls=new Map();
 const flamaEndpoint='https://ai.tryflama.com/v1/interactions';
 let flamaSubmits=0;const flamaPolls=new Map();
 let rejectClipHosting=false;
+let rejectImageHosting=false;
 let root,handler,server,base,alice,bob,video,jobId;const messages=[],external=[],hosted=new Map();const nativeFetch=global.fetch;
 const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a3XcAAAAASUVORK5CYII=','base64');
 const body={requestKey:'offline-worker-key-1234',source:'sjinn',title:'Closed laptop test',model:'wan3.0-video-prime',imageModel:'aqua:qwen-image-3.0-pro',ratio:'16:9',resolution:'720P',duration:5,chained:true,scenes:[{imagePrompt:'A landscape',videoPrompt:'Camera moves slowly'}]};
@@ -33,6 +34,10 @@ before(async()=>{
     if(u==='https://www.giz.ai/api/tools/job.get')return Response.json({status:'completed',result:{output:'https://fixture.test/video.mp4'}});
     if(u==='https://api.trey6.dev/v1/submit')return Response.json({taskId:'trey6-h3-fixture'});
     if(u==='https://api.trey6.dev/v1/status/trey6-h3-fixture')return Response.json({status:'succeeded',url:'https://fixture.test/video.mp4'});
+    if(rejectImageHosting&&(u==='https://catbox.moe/user/api.php'||u==='https://uguu.se/upload')){
+      const file=options.body.get('fileToUpload')||options.body.get('files[]');
+      if(file?.type.startsWith('image/'))return new Response('image host unavailable',{status:503});
+    }
     if(rejectClipHosting&&(u==='https://catbox.moe/user/api.php'||u.includes('uguu.se'))){
       const file=options.body?.get('fileToUpload')||options.body?.get('files[]');
       if(file?.name?.endsWith('.mp4'))return new Response('offline clip hosting failure',{status:503});
@@ -178,6 +183,18 @@ test('Trey6 H3 sends a prepared JPEG and clamps an old 15-second Storyboard sett
  const calls=external.slice(offset).filter(r=>r.url==='https://api.trey6.dev/v1/submit');assert.equal(calls.length,1);
  const input=JSON.parse(calls[0].body);assert.equal(input.duration,12);assert.equal(input.resolution,'768P');assert.equal(input.aspect_ratio,'9:16');
  assert.match(input.start_frame,/\/image\.jpg$/);assert.equal(hosted.get(input.start_frame)?.subarray(0,2).toString('hex'),'ffd8');
+});
+
+test('Trey6 H3 submits the verified saved cut frame when both JPEG hosts fail',async t=>{
+ const old=process.env.TREY6_API_KEY;process.env.TREY6_API_KEY='fixture-key';t.after(()=>{if(old===undefined)delete process.env.TREY6_API_KEY;else process.env.TREY6_API_KEY=old;});
+ const cut='https://fixture.test/saved-cut.png';
+ hosted.set(cut,execFileSync(require('ffmpeg-static'),['-v','error','-i',path.join(root,'fixture.mp4'),'-frames:v','1','-c:v','png','-f','image2pipe','pipe:1']));
+ const offset=external.length,jobs=handler.__internal.studioJobs;
+ const job=await jobs.start(alice.user,{kind:'storyboard',mode:'videos',requestKey:'trey6-h3-host-outage-123',videoModel:'trey6:minimax-h3',chainContinuity:true,frames:[2],framesData:[{frame:1,clip_url:'https://fixture.test/video.mp4',chain_image_url:cut},{frame:2,animation_prompt:'Continue moving',generated_image_url:'https://fixture.test/image.png'}]});
+ rejectImageHosting=true;
+ try{let steps=0;while(messages.length){await handler.processStudioJob(messages.shift().m);assert.ok(++steps<10);}}finally{rejectImageHosting=false;}
+ const saved=await jobs.get(alice.user,job.id);assert.equal(saved.status,'completed',JSON.stringify(saved));
+ const submits=external.slice(offset).filter(r=>r.url==='https://api.trey6.dev/v1/submit');assert.equal(submits.length,1);assert.equal(JSON.parse(submits[0].body).start_frame,cut);
 });
 
 test('Flama renders through saved Storyboard, Flashloop and SJinn jobs without resubmitting on a transient poll error',async()=>{

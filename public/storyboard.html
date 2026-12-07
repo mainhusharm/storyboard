@@ -1245,7 +1245,7 @@ async function pollVideoTask(frameNum, task, body, idx, total){
 // next frame can anchor across separate invocations.
 function usesSavedVideoQueue(model=$('videoModel').value){return model?.startsWith('trey6:')||['mediaio:minimax-h3','flama:gemini-omni-1.2-flash'].includes(model);}
 $('btnVideos').onclick=async()=>{
-  if(CLOUD_JOB?.status==='failed'&&CLOUD_JOB.options?.videoModel?.startsWith('trey6:')&&CLOUD_JOB.phase==='video-poll'){
+  if(CLOUD_JOB?.status==='failed'&&CLOUD_JOB.options?.videoModel?.startsWith('trey6:')&&['video','video-poll','chain-anchor'].includes(CLOUD_JOB.phase)){
     const frames=FRAMES.filter(f=>!f.clip_url).map(f=>f.frame);
     if(frames.length)return queueCloudFilm({mode:'videos',framesData:FRAMES,characters:CHARS,frames});
   }

@@ -7995,9 +7995,14 @@ RULES:
              const source=path.join(flashFramesDir,'trey6-opening-source'),jpeg=path.join(flashFramesDir,'trey6-opening.jpg');
              await fsp.writeFile(source,bytes);
              await new Promise((resolve,reject)=>execFile(ffmpegBin(),['-y','-i',source,'-vf',"scale=w='min(1920,iw)':h='min(1920,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2",'-frames:v','1','-q:v','2',jpeg],{timeout:studioTimeout(25000)},e=>e?reject(e):resolve()));
-             const hosted=await uploadToImageHost(jpeg,logLine,studioTimeout(20000));
-             if(!/^https:\/\//i.test(hosted))throw Error('Image hosting did not return a usable HTTPS link.');
-             treyParams.image=hosted;treyParams.chainAnchor=chainAnchor?hosted:'';
+             try{
+               const hosted=await uploadToImageHost(jpeg,logLine,studioTimeout(15000));
+               if(!/^https:\/\//i.test(hosted))throw Error('Image hosting did not return a usable HTTPS link.');
+               treyParams.image=hosted;treyParams.chainAnchor=chainAnchor?hosted:'';
+             }catch{
+               // The original HTTPS image was downloaded and decoded above.
+               logLine(`Trey6 scene ${sceneN}: JPEG re-host unavailable; using the verified original opening frame URL.`);
+             }
            }catch(e){return sendJson(res,502,{error:`Scene ${sceneN}: Could not prepare the saved opening frame for Trey6 MiniMax H3. ${e.message.split('\n')[0].slice(0,180)} No render was submitted.`});}
          }
        }
