@@ -29,6 +29,15 @@ test('Trey6 submits once, polls the same task, and does not expose credentials',
  await assert.rejects(provider.poll('trey6:task:../models'),/Invalid/);
 });
 
+test('Trey6 9302 is a terminal poll result and reports a refund only when confirmed',async()=>{
+ const provider=trey6.createTrey6({getKey:()=> 'mock-key',fetchImpl:async(url,options)=>{
+  assert.equal(options.method,'GET');
+  return Response.json({status:'failed',error:'System error (code 9302)',refunded:true});
+ }});
+ const result=await provider.poll('trey6:task:original-123');
+ assert.equal(result.failed,true);assert.match(result.error,/9302.*refunded/);
+});
+
 test('saved Storyboard and Flashloop/SJinn jobs preserve selected Trey6 models and valid settings',async()=>{
  const videoModel='trey6:seedance-2.5',imageModel='trey6:nano-banana-2';
  const input=storyboard.validate({videoModel,imageModel,mode:'videos',clipDuration:25,resolution:'480P',framesData:[{frame:1,animation_prompt:'Move',generated_image_url:'https://fixture.test/scene.png'}]});
@@ -42,4 +51,13 @@ test('saved Storyboard and Flashloop/SJinn jobs preserve selected Trey6 models a
  const op=storyboard.next(job);assert.equal(op.kind,'frame-image');
  const result=await storyboard.execute(job,op,async(j,route,body)=>{assert.equal(route,'/api/trey6/image');assert.equal(body.model,imageModel);return {pending:true,task:'trey6:task:img'};});
  storyboard.apply(job,op,result);assert.equal(storyboard.next(job).kind,'frame-image-poll');
+});
+
+test('Storyboard retries only missing Trey6 clips and reuses the saved scene and chain images',async()=>{
+ const image='https://fixture.test/scene.png',chain='https://fixture.test/chain.png';
+ const input=storyboard.validate({mode:'videos',videoModel:'trey6:minimax-h3',frames:[2],framesData:[{frame:1,clip_url:'https://fixture.test/finished.mp4',chain_image_url:chain},{frame:2,animation_prompt:'Move',generated_image_url:image}]});
+ const job={input};storyboard.initialize(job);
+ const op=storyboard.next(job);assert.equal(op.kind,'video');assert.equal(op.i,1);
+ await storyboard.execute(job,op,async(j,route,body)=>{assert.match(route,/generate-video$/);assert.equal(body.imageUrl,'');assert.equal(body.chainAnchor,chain);assert.equal(body.requiresChain,true);return {};});
+ assert.equal(job.scenes[0].clip,'https://fixture.test/finished.mp4');
 });

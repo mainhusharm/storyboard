@@ -41,7 +41,7 @@ function validate(body){
   const onlyCharacters=Array.isArray(body.onlyCharacters)?body.onlyCharacters.map(String):characters.map(c=>c.id);
   if(mode==='references')for(const c of characters)if(onlyCharacters.includes(c.id)){c.reference_image_url='';delete c.gizTask;}
   if(mode==='images')for(const f of frames)if(targets.includes(f.frame)){f.generated_image_url='';f.clip_url='';}
-  if(mode==='videos')for(const f of frames)if(targets.includes(f.frame))f.clip_url='';
+  if(mode==='videos')for(const f of frames)if(targets.includes(f.frame)){f.clip_url='';f.chain_image_url='';}
   const voiceUrls={};for(const f of frames)if(body.voiceUrls?.[f.frame])voiceUrls[f.frame]=url(body.voiceUrls[f.frame]);
  return {kind:'storyboard',source:'storyboard',mode,script,model:text(body.model||body.chatModel,100)||'gemini-2.5-pro',title:text(body.title||script.split('\n').find(s=>s.trim()),160).replace(/^#+\s*/,'' )||'Storyboard film',
    style:body.style||'cinematic',videoModel,imageModel:text(body.imageModel,100)||'nano-banana-pro',duration:Math.max(10,Math.min(600,Number(body.duration)||120)),clipDuration:treyVideo?.duration??(isMediaio?mediaio.DURATION:isFlama?flama.durationFor(body.clipDuration):gizVideo?giz.videoDuration(videoModel,body.clipDuration,gizOptions[videoModel]):Math.max(1,Math.min(30,Number(body.clipDuration)||6))),
@@ -59,13 +59,17 @@ function next(j){
   if(I.mode==='images')return {kind:'phase-complete',key:'phase-complete'};
   if(['full','combine','narration'].includes(I.mode)&&I.narrationMode==='tts'&&!I.narrationUrl){const i=j.scenes.findIndex((s,i)=>!s.voice&&(B.frames[i].narration||B.frames[i].dialogue));if(i>=0)return {kind:j.scenes[i].voiceTask?'narrate-poll':'narrate',i,key:'narrate:'+i};}
   if(I.mode==='narration')return {kind:'phase-complete',key:'phase-complete'};
-  const i=j.scenes.findIndex((s,i)=>!s.clip&&(I.mode!=='videos'||I.targets.includes(B.frames[i].frame)));if(i>=0)return {kind:j.scenes[i].task?'video-poll':'video',i,key:'video:'+i};
-  if(I.mode==='videos')return {kind:'phase-complete',key:'phase-complete'};
+   const i=j.scenes.findIndex((s,i)=>!s.clip&&(I.mode!=='videos'||I.targets.includes(B.frames[i].frame)));
+   if(i>=0){
+     if(I.chained&&i>0&&!j.scenes[i].task&&j.scenes[i-1].clip&&!j.scenes[i-1].chain)return {kind:'chain-anchor',i:i-1,key:'chain-anchor:'+(i-1)};
+     return {kind:j.scenes[i].task?'video-poll':'video',i,key:'video:'+i};
+   }
+   if(I.mode==='videos')return {kind:'phase-complete',key:'phase-complete'};
   const n=j.scenes.findIndex(s=>!s.normalized);if(n>=0)return {kind:'normalize',i:n,key:'normalize:'+n};
   if(I.musicModel&&!j.music&&!I.musicUrl)return {kind:j.musicTask?'music-poll':'music',key:'music'};
   return {kind:'combine',key:'combine'};
 }
-function label(j,op){const names={board:'Planning storyboard',reference:'Character reference','reference-poll':'Character reference rendering', 'frame-image':'Scene image','frame-image-poll':'Scene image rendering',narrate:'Scene narration','narrate-poll':'Scene narration rendering',music:'Submitting soundtrack','music-poll':'Soundtrack rendering',video:'Submitting scene video','video-poll':'Scene video rendering',normalize:'Preparing scene for final cut',combine:'Joining prepared scenes and saving final film','phase-complete':'Saving phase results'};return names[op.kind]+(op.i===undefined?'':' '+(op.i+1)+'/'+(op.kind.startsWith('reference')?j.board.characters.length:j.scenes.length))+'…';}
+function label(j,op){const names={board:'Planning storyboard',reference:'Character reference','reference-poll':'Character reference rendering', 'frame-image':'Scene image','frame-image-poll':'Scene image rendering',narrate:'Scene narration','narrate-poll':'Scene narration rendering',music:'Submitting soundtrack','music-poll':'Soundtrack rendering',video:'Submitting scene video','video-poll':'Scene video rendering','chain-anchor':'Recovering the last frame of scene',normalize:'Preparing scene for final cut',combine:'Joining prepared scenes and saving final film','phase-complete':'Saving phase results'};return names[op.kind]+(op.i===undefined?'':' '+(op.i+1)+'/'+(op.kind.startsWith('reference')?j.board.characters.length:j.scenes.length))+'…';}
 async function execute(j,op,run){
   if(op.kind==='phase-complete')return {ok:true};
   const I=j.input,B=j.board,f=B.frames[op.i],s=j.scenes[op.i],common={...I,characters:B.characters,framesData:f?[f]:B.frames};
@@ -81,7 +85,13 @@ async function execute(j,op,run){
  if(op.kind==='reference')return run(j,'/api/char-refs',{...common,force:[B.characters[op.i].id]});
  if(op.kind==='frame-image')return run(j,'/api/images',{...common,frames:[f.frame]});
  if(op.kind==='narrate')return run(j,'/api/narration',common);
- if(op.kind==='video'||op.kind==='video-poll')return run(j,'/api/flashloop/generate-video',{...common,model:I.videoModel,scene:f.frame,duration:f.duration_sec,prompt:f.animation_prompt||f.summary||f.image_prompt,imageUrl:s.image,chainAnchor:I.chained&&op.i>0?j.scenes[op.i-1].chain:'',pollTask:s.task||'',narration:f.narration,dialogue:f.dialogue});
+  if(op.kind==='chain-anchor')return run(j,'/api/storyboard/chain-anchor',{model:I.videoModel,clipUrl:s.clip,duration:f.duration_sec});
+  if(op.kind==='video'||op.kind==='video-poll'){
+    const requiresChain=I.chained&&op.i>0;
+    const chainAnchor=requiresChain?j.scenes[op.i-1].chain:'';
+    if(requiresChain&&!s.task&&!chainAnchor)throw Error(`Scene ${f.frame} needs the previous scene's saved video for seamless chaining. No new render was submitted.`);
+    return run(j,'/api/flashloop/generate-video',{...common,model:I.videoModel,scene:f.frame,duration:f.duration_sec,prompt:f.animation_prompt||f.summary||f.image_prompt,imageUrl:chainAnchor?'':s.image,chainAnchor,requiresChain,previousClip:requiresChain?j.scenes[op.i-1].clip:'',previousDuration:requiresChain?B.frames[op.i-1].duration_sec:undefined,pollTask:s.task||'',narration:f.narration,dialogue:f.dialogue});
+  }
  if(op.kind==='normalize')return run(j,'/api/flashloop/combine',{...common,model:I.videoModel,scenes:[f.frame],clipUrls:[s.clip],normalizeOnly:true,targetDuration:f.duration_sec,narrationUrl:s.voice||'',narrVolume:I.narrVolume,origVolume:I.origVolume});
   return run(j,'/api/flashloop/combine',{...common,model:I.videoModel,scenes:B.frames.map(f=>f.frame),clipUrls:j.scenes.map(s=>s.normalized),preNormalized:true,narrationUrl:I.narrationUrl,musicUrl:j.music||I.musicUrl});
 }
@@ -99,7 +109,10 @@ function apply(j,op,r){
     if(r.pending){s.voiceTask=r.task;return;}if(!r.audioUrl)throw Error('Giz narration has no media URL.');s.voice=r.audioUrl;s.voiceTask='';s.voiceOutput=r.output;return;
   }
   if(op.kind==='music'||op.kind==='music-poll'){if(r.pending){j.musicTask=r.task;return;}if(!r.audioUrl)throw Error('Giz soundtrack has no media URL.');j.music=r.audioUrl;j.musicTask='';return;}
- if(op.kind==='board'){
+  if(op.kind==='chain-anchor'){
+    if(!r.chain_image_url)throw Error('Could not restore the chain anchor. Saved clips were retained.');
+    s.chain=f.chain_image_url=r.chain_image_url;
+  }else if(op.kind==='board'){
   if(!Array.isArray(r.frames)||!r.frames.length||!Array.isArray(r.characters))throw Error('The storyboard returned no valid frames.');
   j.board={characters:r.characters,frames:r.frames};j.scenes=r.frames.map(()=>({stage:'queued'}));
  }else if(op.kind==='reference'){

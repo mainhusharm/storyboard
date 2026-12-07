@@ -155,6 +155,15 @@ test('film preparation and assembly survive both public clip hosts failing',asyn
  const dirs=await fs.readdir(path.join(root,'studio-media'));assert.equal(dirs.length,1);
  const ownerDir=path.join(root,'studio-media',dirs[0]);assert.deepEqual(await fs.readdir(path.join(ownerDir,job.id)),[],'Prepared clips deleted after final film is saved');
 });
+test('Storyboard restores a missing cut frame from a saved clip before submitting the next Giz scene',async()=>{
+ const offset=external.length;
+ const job=await handler.__internal.studioJobs.start(alice.user,{kind:'storyboard',mode:'videos',requestKey:'recover-cut-frame-12345',videoModel:'giz:minimax-h3-turbo',narrationMode:'prompt',chainContinuity:true,frames:[2],framesData:[{frame:1,clip_url:'https://fixture.test/video.mp4'},{frame:2,animation_prompt:'Continue walking',generated_image_url:'https://fixture.test/image.png'}]});
+ let steps=0;while(messages.length){await handler.processStudioJob(messages.shift().m);assert.ok(++steps<10);}
+ const saved=await handler.__internal.studioJobs.get(alice.user,job.id);assert.equal(saved.status,'completed',JSON.stringify(saved));
+ const calls=external.slice(offset),submits=calls.filter(r=>r.url==='https://www.giz.ai/api/tools/model.run');assert.equal(submits.length,1);
+ const input=JSON.parse(submits[0].body).input;
+ assert.equal(input.image,saved.scenes[0].chain_image_url);assert.match(input.image,/^https:\/\/fixture.test\/hosted\//);assert.notEqual(input.image,'https://fixture.test/image.png');
+});
 
 test('Flama renders through saved Storyboard, Flashloop and SJinn jobs without resubmitting on a transient poll error',async()=>{
  const models=await(await request('/api/models')).json();assert.ok(models.video.some(m=>m.id===flamaModel));

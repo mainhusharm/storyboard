@@ -38,6 +38,14 @@ test('recovering Combine uses existing media and never regenerates a storyboard,
  while(messages.length)await service.process(messages.shift());assert.equal((await service.get({id:'alice'},job.id)).status,'completed');assert.equal(calls.length,2);assert.equal(calls[1].b.narrationUrl,'https://fixture.test/saved.mp3');
  assert.throws(()=>flow.validate({mode:'combine',framesData:[{frame:1}]}),/Finish rendering/);
 });
+test('chained Storyboard recovers the previous cut in its own checkpoint before submitting the next scene',async()=>{
+ const clipUrl='https://fixture.test/previous.mp4',anchor='https://fixture.test/cut.png';
+ const job={input:flow.validate({mode:'videos',videoModel:'giz:minimax-h3-turbo',frames:[2],framesData:[{frame:1,duration_sec:6,clip_url:clipUrl},{frame:2,animation_prompt:'Continue walking',generated_image_url:'https://fixture.test/other.png'}]})};flow.initialize(job);
+ const recovery=flow.next(job);assert.equal(recovery.kind,'chain-anchor');
+ await assert.rejects(flow.execute(job,{kind:'video',i:1},()=>assert.fail('must not submit')),/previous scene/);
+ const r=await flow.execute(job,recovery,async(j,route,body)=>{assert.equal(route,'/api/storyboard/chain-anchor');assert.equal(body.clipUrl,clipUrl);assert.equal(body.duration,6);return {chain_image_url:anchor};});flow.apply(job,recovery,r);
+ await flow.execute(job,flow.next(job),async(j,route,body)=>{assert.equal(body.chainAnchor,anchor);assert.equal(body.imageUrl,'');assert.equal(body.requiresChain,true);});
+});
 test('visual style removes conflicting rendering media, preserves identity and survives repeated prompt repair',()=>{
  const styles={animatic:{label:'Animatic',prefix:'2D pencil storyboard, ',suffix:', graphite lines'},anime:{label:'Anime',prefix:'anime cel-shaded, ',suffix:', clean lineart'},cinematic:{label:'Cinematic',prefix:'photorealistic film still, ',suffix:', film grain'}};
  const original='A photorealistic live-action anime portrait of Krishna with blue skin, yellow dhoti and peacock feather, lifting a hill.';

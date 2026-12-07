@@ -182,7 +182,7 @@ function createStudioJobs({ store, publish, execute, pollImage, now = Date.now, 
       if (TERMINAL.has(j.status)) return;
       if (j.leaseUntil > now()) throw fail('Job step is already running.',503);
       if (now() - j.createdAt > 24 * 3600000) { j.status='failed'; j.error='This film exceeded the 24-hour job limit. Completed scenes were retained.'; note(j,j.error); return; }
-      if (j.inflight && !['image-poll','video-poll','reference-poll','frame-image-poll','narrate-poll','music-poll','speech-poll','normalize'].includes(j.inflight.kind)) {
+      if (j.inflight && !['image-poll','video-poll','reference-poll','frame-image-poll','narrate-poll','music-poll','speech-poll','normalize','chain-anchor'].includes(j.inflight.kind)) {
         j.status='failed'; j.error='A worker stopped during '+j.inflight.kind+'. Saved scenes are retained. The step was not submitted again to avoid duplicate charges.'; note(j,j.error); return;
       }
       operation = next(j); j.inflight=operation; j.leaseUntil=now()+leaseMs; j.leaseToken=token; j.status='running';

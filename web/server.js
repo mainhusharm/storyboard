@@ -3961,6 +3961,30 @@ function extractLastFrame(videoPath, outPng) {
   });
 }
 
+// Match Storyboard's final cut (24 fps, trimmed to the planned duration).
+async function extractStoryboardCutFrame(videoPath,outPng,duration){
+  const actual=await probeDuration(videoPath);
+  if(!(actual>0))throw Error('Could not determine the saved scene duration.');
+  const cut=Math.min(actual,Number(duration)||actual);
+  const seek=Math.max(0,cut-0.5);
+  const filter=`fps=24,trim=duration=${cut-seek},reverse`;
+  await new Promise((resolve,reject)=>execFile(ffmpegBin(),['-y','-ss',String(seek),'-i',videoPath,'-an','-vf',filter,'-frames:v','1',outPng],{timeout:studioTimeout(60000)},err=>err?reject(err):resolve()));
+  if(!fs.existsSync(outPng))throw Error('The saved scene has no frame at its cut point.');
+}
+
+async function recoverStoryboardAnchor(worker,clipUrl,duration,model){
+  if(!/^https:\/\//i.test(clipUrl))throw Error('Previous clip has no saved HTTPS URL.');
+  await Promise.all([worker.videoDir,worker.framesDir].map(dir=>fsp.mkdir(dir,{recursive:true})));
+  const clip=path.join(worker.videoDir,'previous.mp4'),png=path.join(worker.framesDir,'previous.png');
+  const res=await fetch(clipUrl,{signal:AbortSignal.timeout(studioTimeout(30000))});
+  if(!res.ok||!res.body)throw Error('Previous clip could not be downloaded.');
+  await require('node:stream/promises').pipeline(Readable.fromWeb(res.body),fs.createWriteStream(clip));
+  await extractStoryboardCutFrame(clip,png,duration);
+  const anchor=await uploadVideoImage(png,model);
+  if(!/^https:\/\//i.test(anchor))throw Error('Previous frame could not be hosted.');
+  return anchor;
+}
+
 // Public URL of a previous scene's final frame (seamless-chain anchor). Re-uploads
 // the local chain PNG when present (fresh, always-accessible URL), else reuses the
 // URL stored on the frame from a previous run.
@@ -7913,6 +7937,15 @@ RULES:
     //   2. `pollTask` in the body      -> poll that Novita task, download the clip,
     //      host it (clip_url) and answer like the old synchronous route
     // Omni-flash keeps the old synchronous behaviour (its clips render fast enough).
+    if(p==='/api/storyboard/chain-anchor'&&req.method==='POST'){
+      const worker=req[STUDIO_WORKER];
+      if(worker?.source!=='storyboard')return sendJson(res,403,{error:'Use the saved Storyboard job queue.'});
+      const body=await readBody(req);
+      try{
+        const anchor=await recoverStoryboardAnchor(worker,body.clipUrl,body.duration,body.model);
+        return sendJson(res,200,{chain_image_url:anchor});
+      }catch(e){return sendJson(res,502,{error:`Seamless chaining stopped: ${e.message} Saved clips were retained.`});}
+    }
     if (p === '/api/flashloop/generate-video' && req.method === 'POST') {
       const body = await readBody(req).catch(() => ({}));
       const worker = req[STUDIO_WORKER];
@@ -7921,7 +7954,8 @@ RULES:
        if((String(body.model||'').startsWith('giz:')||String(body.pollTask||'').startsWith(giz.PREFIX)||String(body.model||'').startsWith('trey6:')||String(body.pollTask||'').startsWith(trey6.PREFIX))&&!worker)return sendJson(res,409,{error:'Submit and observe these videos through the saved studio job queue.'});
       const flashVideoDir = worker ? worker.videoDir : path.join(ROOT,'video');
       const flashFramesDir = worker ? worker.framesDir : path.join(ROOT,'frames');
-      const { prompt:rawPrompt = '', imageUrl = '', ratio = '9:16', resolution = '720P', chainAnchor = '', model: bodyModel = '', duration: bodyDuration = 0, pollTask: pollTaskId = '' } = body || {};
+       const { prompt:rawPrompt = '', imageUrl = '', ratio = '9:16', resolution = '720P', model: bodyModel = '', duration: bodyDuration = 0, pollTask: pollTaskId = '' } = body || {};
+       let chainAnchor=body.chainAnchor||'';
       let prompt=rawPrompt;
       if(worker?.source==='storyboard'){prompt=applyStyle(prompt,body.style);if(body.narrationMode==='prompt')prompt=vocalizeAnimationPrompts([{animation_prompt:prompt,narration:body.narration,dialogue:body.dialogue}])[0].animation_prompt;}
       const sceneN = Math.max(1, Number(body.scene) || 1);
@@ -7929,6 +7963,17 @@ RULES:
       // so the prompt check only applies when submitting a new render.
       if (!pollTaskId && !prompt) return sendJson(res, 400, { error: 'prompt required' });
        const MODEL = [flama.VIDEO_MODEL,mediaio.VIDEO_MODEL].includes(bodyModel) || isGiz(bodyModel,'video') || trey6.is(bodyModel,'video') || isNovitaVideoModel(bodyModel) || (worker?.source==='storyboard'&&['grok-video','veo-3.1','omni-flash'].includes(bodyModel)) ? bodyModel : 'omni-flash';
+       const strictChain=worker?.source==='storyboard'&&body.requiresChain===true;
+       if(strictChain&&!pollTaskId){
+         if((isNovitaVideoModel(MODEL)&&!novitaAcceptsImage(MODEL))||(trey6.is(MODEL,'video')&&!trey6.meta(MODEL).frames))return sendJson(res,400,{error:`${MODEL} does not support an explicit opening frame. Choose an image-to-video model or disable Seamless Scene Chaining. No new render was submitted.`});
+         if(!/^https:\/\//i.test(chainAnchor))return sendJson(res,400,{error:'The previous cut frame is unavailable. No unchained render was submitted.'});
+         if(!(await refImageBuffer(chainAnchor))?.length){
+           const recovered=await recoverStoryboardAnchor(worker,body.previousClip,body.previousDuration,MODEL).catch(()=>null);
+           if(!recovered)return sendJson(res,502,{error:'The previous cut frame could not be recovered from the saved clip. No unchained render was submitted.'});
+           chainAnchor=recovered;
+         }
+         prompt='Continue directly from the supplied opening frame. Preserve character identity, wardrobe, setting and camera continuity at the cut. Begin new action after that opening.\n'+prompt;
+       }
       const isNov = isNovitaVideoModel(MODEL);
       const novDur = isNov ? novitaDurationFor(MODEL, Number(bodyDuration) || 8) : 0;
       const out = path.join(flashVideoDir, `flash_scene_${String(sceneN).padStart(2, '0')}.mp4`);
@@ -7989,8 +8034,12 @@ RULES:
             logLine(`flashloop video scene ${sceneN}: polling novita job for ${MODEL}…`);
             let url;
             if (worker) {
-              const status = await pollStudioTask(pollTaskId);
-              if (status.failed) return sendJson(res,502,{error:status.error||'Provider render failed'});
+               const status = await pollStudioTask(pollTaskId);
+               if(status.failed&&String(pollTaskId).startsWith(trey6.PREFIX)){
+                 const v=trey6.videoSettings(MODEL,treyParams);
+                 return sendJson(res,502,{error:`Scene ${sceneN}: ${status.error} (${MODEL}, ${v.resolution}, ${v.ratio}, ${v.duration}s; task ${pollTaskId.slice(trey6.PREFIX.length)}). Saved assets were retained. No retry was submitted.`});
+               }
+               if (status.failed) return sendJson(res,502,{error:status.error||'Provider render failed'});
               if (!status.url) return sendJson(res,202,{ok:true,pending:true,task:pollTaskId});
               url=status.url;
             } else url = String(pollTaskId).startsWith(giz.PREFIX) ? await gizProvider.wait(pollTaskId,4) : await novitaWait(pollTaskId, IS_VERCEL ? 4 : 25, logLine);
@@ -8023,7 +8072,7 @@ RULES:
                 });
                 anchor = await uploadToImageHost(jpg, logLine);
                 logLine(`flashloop video scene ${sceneN}: anchor re-hosted as JPG`);
-              } catch (e) { logLine(`flashloop video scene ${sceneN}: anchor re-host failed (${e.message}) — trying as-is`); }
+              } catch (e) { if(strictChain&&MODEL==='omni-flash')throw Error('Could not prepare the previous frame for Omni Flash. No unchained render was submitted.');logLine(`flashloop video scene ${sceneN}: anchor re-host failed (${e.message}) — trying as-is`); }
               finally { for (const f of [anchorTmp, anchorTmp && anchorTmp + '.jpg']) { try { if (f) fs.unlinkSync(f); } catch {} } }
             }
             const mRatio = normalizeVideoRatio(ratio, MODEL);
@@ -8093,8 +8142,9 @@ RULES:
           if(worker&&!/^https:\/\//i.test(clipUrl))throw Error('Rendered clip has no downloadable HTTPS URL. No render was resubmitted.');
           // Extract the final frame → host it as the chain anchor for the NEXT scene.
           let chainUrl = '';
-          try {
-            await extractLastFrame(out, anchorPng);
+           try {
+             if(worker?.source==='storyboard')await extractStoryboardCutFrame(out,anchorPng,bodyDuration);
+             else await extractLastFrame(out, anchorPng);
             chainUrl = await uploadVideoImage(anchorPng, MODEL) || '';
           } catch (e) { logLine(`flashloop video scene ${sceneN}: chain anchor extraction failed: ${e.message}`); }
           // Vercel invocations do not share /tmp. Upload the finished clip so the
@@ -9066,7 +9116,7 @@ async function pollStudioTask(task) {
   } catch (e) { return {pending:true}; }
 }
 async function executeStudioStep(job, route, body) {
-    if (!['/api/trey6/image','/api/giz/media','/api/storyboard','/api/char-refs','/api/images','/api/narration','/api/flashloop/generate-i2i','/api/flashloop/generate-video','/api/flashloop/combine','/api/flashloop/generate-prompt','/api/flashloop/generate-outline','/api/flashloop/generate-scene'].includes(route)) throw new Error('Invalid internal studio route');
+    if (!['/api/storyboard/chain-anchor','/api/trey6/image','/api/giz/media','/api/storyboard','/api/char-refs','/api/images','/api/narration','/api/flashloop/generate-i2i','/api/flashloop/generate-video','/api/flashloop/combine','/api/flashloop/generate-prompt','/api/flashloop/generate-outline','/api/flashloop/generate-scene'].includes(route)) throw new Error('Invalid internal studio route');
   const runDir='studio_'+job.id+'_'+crypto.randomUUID();
   const scope={user:job.user,jobId:job.id,source:job.input.source,videoDir:path.join(ROOT,'video',runDir),framesDir:path.join(ROOT,'frames',runDir)};
   if(job.input.kind==='storyboard'){const dir=path.join(ROOT,'studio-work',runDir),storyboard=path.join(dir,'storyboard');scope.storyPaths={frames:scope.framesDir,video:scope.videoDir,storyboard,framesJson:path.join(storyboard,'frames.json'),charsJson:path.join(storyboard,'characters.json')};}

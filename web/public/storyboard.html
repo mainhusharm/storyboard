@@ -900,7 +900,7 @@ let SUBMITTING=false;
  async function postJob(path, body){
   if((path==='/char-refs'||path==='/images')&&/^(giz|trey6):/.test(body?.imageModel||''))return queueCloudFilm({mode:path==='/char-refs'?'references':'images',framesData:FRAMES,characters:CHARS,...body,onlyCharacters:Array.isArray(body.force)?body.force:undefined});
   if(path==='/narration'&&body?.narrationEngine?.startsWith('giz:'))return queueCloudFilm({mode:'narration',framesData:FRAMES,characters:CHARS,...body});
-  if(path==='/videos'&&(body?.videoModel?.startsWith('giz:')||usesSavedVideoQueue(body?.videoModel)))return queueCloudFilm({mode:'videos',framesData:FRAMES,characters:CHARS,...body});
+  if(path==='/videos'&&(IS_VERCEL_CLIENT||$('chainContinuity').checked||body?.videoModel?.startsWith('giz:')||usesSavedVideoQueue(body?.videoModel)))return queueCloudFilm({mode:'videos',framesData:FRAMES,characters:CHARS,...body});
   if(SUBMITTING) return null;
   if(!(await guardBusy())) return null;
   clearLocalLog();
@@ -942,7 +942,7 @@ $('btnAuto').onclick=async()=>{
   if(script.length<10)return alert('Paste a script first.');
   if(!confirm(`Full auto pipeline: archives old renders, then builds storyboard → character refs → images → ${$('narrationMode').value==='tts'?'TTS narration → ':''}videos → final film. Language: ${$('language').selectedOptions[0]?.text||'English'}. This can take 20–60 minutes. Start?`))return;
   if(!(await guardBusy()))return;
-  if(IS_VERCEL_CLIENT||window.SBGiz?.active()||usesSavedVideoQueue()||$('imageModel').value.startsWith('trey6:')) return queueCloudFilm({script,voiceUrls:{}});
+  if(IS_VERCEL_CLIENT||$('chainContinuity').checked||window.SBGiz?.active()||usesSavedVideoQueue()||$('imageModel').value.startsWith('trey6:')) return queueCloudFilm({script,voiceUrls:{}});
   clearLocalLog();
   const r=await api('/run-all',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
     ...(window.SBModelscope?.payload()||{}),script,model:$('chatModel').value,duration:Number($('duration').value),look:$('look').value,
@@ -1245,8 +1245,11 @@ async function pollVideoTask(frameNum, task, body, idx, total){
 // next frame can anchor across separate invocations.
 function usesSavedVideoQueue(model=$('videoModel').value){return model?.startsWith('trey6:')||['mediaio:minimax-h3','flama:gemini-omni-1.2-flash'].includes(model);}
 $('btnVideos').onclick=async()=>{
-  if($('videoModel').value.startsWith('giz:')||usesSavedVideoQueue())return queueCloudFilm({mode:'videos',framesData:FRAMES,characters:CHARS});
-  if(IS_VERCEL_CLIENT) return runVideosVercel();
+  if(CLOUD_JOB?.status==='failed'&&CLOUD_JOB.options?.videoModel?.startsWith('trey6:')&&CLOUD_JOB.phase==='video-poll'){
+    const frames=FRAMES.filter(f=>!f.clip_url).map(f=>f.frame);
+    if(frames.length)return queueCloudFilm({mode:'videos',framesData:FRAMES,characters:CHARS,frames});
+  }
+  if(IS_VERCEL_CLIENT||$('chainContinuity').checked||$('videoModel').value.startsWith('giz:')||usesSavedVideoQueue())return queueCloudFilm({mode:'videos',framesData:FRAMES,characters:CHARS});
   await postJob('/videos',sbPayload({ratio:$('ratio').value,resolution:$('videoResolution').value,videoModel:$('videoModel').value,style:$('style').value,force:true,chainContinuity:$('chainContinuity').checked,narrationMode:$('narrationMode').value}));
 };
 async function runVideosVercel(){
@@ -1389,6 +1392,7 @@ function applyCloudUpdate(j){
  if(j.board?.frames?.length)return refresh({characters:CHARS,frames:FRAMES});
 }
 function watchCloudFilm(j){
+  if(typeof j.options?.chained==='boolean')$('chainContinuity').checked=j.options.chained;
   if(j.options?.videoModel?.startsWith('trey6:')&&Array.from($('videoModel').options).some(o=>o.value===j.options.videoModel)){$('videoModel').value=j.options.videoModel;document.dispatchEvent(new Event('trey6-video-restore'));}
   stopCloudWatch?.();if(j.script)$('script').value=j.script;for(const [id,key] of Object.entries({chatModel:'model',style:'style',imageModel:'imageModel',videoModel:'videoModel',ratio:'ratio',videoResolution:'resolution',clipDuration:'clipDuration',narrationMode:'narrationMode',narrationEngine:'narrationEngine',voice:'voice',language:'language',duration:'duration'})){const value=j.options?.[key],el=$(id);if(value!==undefined&&Array.from(el?.options||[]).some(o=>o.value===String(value)))el.value=value;}localStorage.setItem('sb_cloud_job',j.id);applyCloudUpdate(j);
   window.SBGiz?.restore(j.options||{});
