@@ -32,6 +32,21 @@ test('film completes without a browser, across a fresh store/worker for EVERY qu
   const second=f.calls.find(c=>c.body.scene===2&&!c.body.pollTask);assert.equal(second.body.chainAnchor,'https://fixture.test/last1.png');
   const combine=f.calls.find(c=>c.body.preNormalized);assert.deepEqual(combine.body.scenes,[1,2]);assert.deepEqual(combine.body.clipUrls,['https://fixture.test/norm1.mp4','https://fixture.test/norm2.mp4']);assert.equal(combine.body.ratio,'4:3');
 });
+for(const source of ['flashloop','sjinn'])test(`${source} recovers the cut from the saved clip before buying scene two`,async t=>{
+  const clip='https://fixture.test/retained.mp4',anchor='https://fixture.test/cut.jpg';
+  const calls=[];
+  const f=await fixture(t,{execute:async(j,route,b)=>{
+    calls.push({route,b});
+    if(route.endsWith('chain-anchor')){assert.equal(b.clipUrl,clip);assert.equal(b.duration,15);return {chain_image_url:anchor};}
+    assert.equal(route,'/api/flashloop/generate-video');assert.equal(b.scene,2);
+    assert.equal(b.imageUrl,'');assert.equal(b.requiresChain,true);assert.equal(b.chainAnchor,anchor);
+    assert.deepEqual(b.referenceImages,['https://fixture.test/person.png']);return {pending:true,task:'novita:task:2'};
+  }});
+  const j=await f.service().start(owner,{...payload(),source,referenceImages:['https://fixture.test/person.png']});
+  await f.store().mutate(j.id,null,row=>{row.scenes[0].clip=clip;row.scenes[1].image='https://fixture.test/different.png';});
+  for(let i=0;i<2;i++)await f.service().process(f.messages.shift().m);
+  assert.equal(calls.length,2);assert.equal((await f.service().get(owner,j.id)).scenes[0].chain_image_url,anchor);
+});
 test('temporary preparation storage failures retry only normalization with bounded queue delays',async t=>{
  let attempts=0;
  const f=await fixture(t,{execute:async(j,route,b)=>{

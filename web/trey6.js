@@ -47,6 +47,7 @@ function shape(id,{prompt,ratio,resolution,duration,image,chainAnchor,references
  const anchor=chainAnchor||image;
  const refs=[...new Set((m.kind==='video'?[anchor,...references]:references).filter(https))];
  if(m.kind==='image'){
+  if(refs.length>m.maxRefs)throw error(m.maxRefs ? `This image model accepts up to ${m.maxRefs} reference photos. Select fewer photos.` : 'This model cannot use a reference photo. Choose an image model with reference support.');
   input.aspect_ratio=m.ratios.includes(ratio)?ratio:'1:1';input.resolution=m.defaultResolution;
  }else{
   const v=videoSettings(id,{ratio,resolution,duration});input.aspect_ratio=v.ratio;input.resolution=v.resolution;input.duration=v.duration;

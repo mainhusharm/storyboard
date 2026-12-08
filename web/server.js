@@ -1,3 +1,4 @@
+const { referenceUrls: flashloopReferenceUrls, providerReference } = require('./flashloop-refs');
 ﻿// Storyboard Studio — zero-dependency Node server (Node 18+; built for v24)
 // Run:  node web/server.js   →  http://localhost:5173
 const http = require('http');
@@ -3742,7 +3743,7 @@ async function repairImagePrompt(frameNum, prompt, imageModel) {
 async function generateImages(frames, imageModel, ratio, style, consistency = true, characters = []) {
   const styleLabel = STYLES[style]?.label || 'Cinematic';
   setPhase('images', frames.length);
-  const refById = new Map((characters || []).map(c => [c.id, c.reference_style===style?c.reference_image_url:'']).filter(([, u]) => !!u));
+  const refById = new Map((characters || []).filter(c => !c.reference_style || c.reference_style === style).map(c => [c.id, c.reference_image_url]).filter(([, u]) => !!u));
   const useRefs = consistency && refById.size > 0;
   logLine(`image phase: ${frames.length} frame(s) — ${imageModel} @ ${ratio} — style: ${styleLabel} — character lock: ${useRefs ? 'ON' : 'off'}`);
   
@@ -3980,7 +3981,7 @@ async function recoverStoryboardAnchor(worker,clipUrl,duration,model){
   if(!res.ok||!res.body)throw Error('Previous clip could not be downloaded.');
   await require('node:stream/promises').pipeline(Readable.fromWeb(res.body),fs.createWriteStream(clip));
   await extractStoryboardCutFrame(clip,png,duration);
-  const anchor=await uploadVideoImage(png,model);
+  const anchor=await hostStudioCutFrame(png,model);
   if(!/^https:\/\//i.test(anchor))throw Error('Previous frame could not be hosted.');
   return anchor;
 }
@@ -3988,6 +3989,13 @@ async function recoverStoryboardAnchor(worker,clipUrl,duration,model){
 // Public URL of a previous scene's final frame (seamless-chain anchor). Re-uploads
 // the local chain PNG when present (fresh, always-accessible URL), else reuses the
 // URL stored on the frame from a previous run.
+async function hostStudioCutFrame(png,model){
+  if(!IS_VERCEL)return uploadVideoImage(png,model);
+  const jpeg=png+'.jpg';
+  await new Promise((resolve,reject)=>execFile(ffmpegBin(),['-y','-i',png,'-frames:v','1','-q:v','2',jpeg],{timeout:studioTimeout(30000)},err=>err?reject(err):resolve()));
+  return studioFrames.save(await fsp.readFile(jpeg));
+}
+
 async function chainRefFor(prevFrame, videoModel = null) {
   if (!prevFrame) return null;
   const localPng = chainRefFile(prevFrame.frame);
@@ -5400,6 +5408,10 @@ const trey6Frames=require('./trey6-frames').createTrey6Frames({
   origin:process.env.TREY6_MEDIA_ORIGIN||(process.env.VERCEL_PROJECT_PRODUCTION_URL&&`https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`)
 });
 const USERS_FILE = path.join(storyPath('storyboard'), 'users.json');
+const studioFrames = require('./studio-frames').createStudioFrames({
+  getDb:async()=>{await initAuthStore();return authPool;},
+  origin:process.env.TREY6_MEDIA_ORIGIN || (process.env.VERCEL_PROJECT_PRODUCTION_URL && `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`) || (process.env.VERCEL_URL && `https://${process.env.VERCEL_URL}`)
+});
 const SESSIONS_FILE = path.join(storyPath('storyboard'), 'sessions.json');
 
 let authPool = null;      // pg.Pool when DATABASE_URL present
@@ -5931,7 +5943,8 @@ const routeRequest = async (req, res) => {
   // Strip trailing slash except root
   if (p.length > 1 && p.endsWith('/')) p = p.slice(0, -1);
   try {
-    if (p === '/api/vault-cleanup') return assetVault.handleCleanup(req,res,IS_VERCEL?deadline=>trey6Frames.cleanup(deadline):undefined);
+    if (p === '/api/vault-cleanup') return assetVault.handleCleanup(req,res,IS_VERCEL?deadline=>Promise.all([studioFrames.cleanup(),trey6Frames.cleanup(deadline)]):undefined);
+    if (IS_VERCEL&&p.startsWith('/api/studio-frame/')) return await studioFrames.handle(req,res,p);
     if (IS_VERCEL&&p.startsWith('/api/trey6/opening/')) return await trey6Frames.handle(req,res,u);
     // --- API ---
     if (p === '/api/status') {
@@ -7643,6 +7656,12 @@ RULES:
         const buf = Buffer.from(m[2], 'base64');
         if (!buf.length) return sendJson(res, 400, { error: 'empty image' });
         if (buf.length > 8 * 1024 * 1024) return sendJson(res, 400, { error: 'image too large (max 8MB)' });
+        if(IS_VERCEL){
+          if(!(await getUserBySessionToken(authToken(req))))return sendJson(res,401,{error:'Sign in before adding a reference photo.'});
+          if(!imageMime(buf))return sendJson(res,400,{error:'Choose a PNG, JPEG or WebP reference photo.'});
+          if(buf.length>4*1024*1024)return sendJson(res,400,{error:'Please resize this reference photo to 4 MB or less.'});
+          return sendJson(res,200,{ok:true,url:await studioFrames.save(buf,{reference:true})});
+        }
         const fmt = m[1].toLowerCase();
         const ext = fmt === 'png' ? 'png' : (fmt === 'webp' ? 'webp' : 'jpg');
         const name = `ref_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}.${ext}`;
@@ -7664,26 +7683,29 @@ RULES:
       try {
         const body = await readBody(req);
         if(String(body.model||'').startsWith('giz:')&&!req[STUDIO_WORKER])return sendJson(res,409,{error:'Submit Giz image generation through the saved studio job queue.'});
-        const { prompt = '', refImageUrl = '', ratio = '9:16', model = 'seedream-5', trendName = '', tagline = '', slug = '', source = '' } = body || {};
-      let aquaFailureNote = '';
+        const { prompt = '', ratio = '9:16', model = 'seedream-5', trendName = '', tagline = '', slug = '', source = '' } = body || {};
+        const refUrls = flashloopReferenceUrls(body.refImageUrl, body.referenceImages);
+        const [refImageUrl] = refUrls;
+        const hostedRef = url => providerReference(url, { read: refImageBuffer, upload: async file => IS_VERCEL ? studioFrames.save(await fsp.readFile(file)) : uploadToImageHost(file, logLine), dir: req[STUDIO_WORKER]?.framesDir || storyPath('frames') });
+        let aquaFailureNote = '';
         if (!prompt) return sendJson(res, 400, { error: 'prompt required' });
         if (isFlamaImageModel(model) && !getFlamaKey()) return sendJson(res, 503, { error: 'Set FLAMA_API_KEY (or AI_API_KEY) to use Nano Banana 2.1 via Flama.' });
-        if(isGiz(model,'image'))giz.shape(model,{prompt,ratio,references:[...new Set([refImageUrl,...(body.referenceImages||[])].filter(Boolean))]},body.giz?.[model]||{});
+        if ((isAquaImageModel(model) || isFlashloopLogfareImage(model) || isLogfareImageModel(model)) && refUrls.length > 1) return sendJson(res, 400, { error: 'This image model accepts only one reference photo. Select one photo or a multi-reference model.' });
+        if (isFlamaImageModel(model) && refUrls.length > 3) return sendJson(res, 400, { error: 'Select up to three Flama reference images.' });
+        if(isGiz(model,'image'))giz.shape(model,{prompt,ratio,references:refUrls},body.giz?.[model]||{});
         // Credit gate: one first-frame image render.
         if (!(await requireCredits(req, res, CREDIT_COSTS.flashloopI2I, 'generate image'))) return;
 
         if(isGiz(model,'image')) {
-          const taskUrl=await gizProvider.submit(model,{prompt:trendPromptPrefix(source,slug,trendName,tagline)+prompt,ratio,references:[...new Set([refImageUrl,...(body.referenceImages||[])].filter(Boolean))]});
+          const taskUrl=await gizProvider.submit(model,{prompt:trendPromptPrefix(source,slug,trendName,tagline)+prompt,ratio,references:refUrls});
           return sendJson(res,202,{ok:true,pending:true,taskUrl,model});
         }
 
         if (isFlamaImageModel(model)) {
-          const refs = [...new Set([refImageUrl, ...(Array.isArray(body.referenceImages) ? body.referenceImages : [])].filter(Boolean))];
-          if (refs.length > 3) return sendJson(res, 400, { error: 'Select up to three Flama reference images.' });
-          const local = await generateFlamaImage(trendPromptPrefix(source, slug, trendName, tagline) + prompt, ratio, refs, req[STUDIO_WORKER]?.framesDir);
+          const local = await generateFlamaImage(trendPromptPrefix(source, slug, trendName, tagline) + prompt, ratio, refUrls, req[STUDIO_WORKER]?.framesDir);
           try {
             const imageUrl = await uploadToImageHost(local, logLine);
-            return sendJson(res, 200, { ok: true, imageUrl, model, provider: 'flama', mode: refs.length ? 'i2i' : 't2i' });
+            return sendJson(res, 200, { ok: true, imageUrl, model, provider: 'flama', mode: refUrls.length ? 'i2i' : 't2i' });
           } finally { await fsp.unlink(local).catch(() => {}); }
         }
 
@@ -7693,8 +7715,6 @@ RULES:
         if (isFlashloopLogfareImage(selectedModel)) selectedModel = selectedModel.slice(LOGFARE_IMG_PREFIX.length);
 
         if (isModelscopeImageModel(selectedModel)) {
-          const refUrls = [...new Set([refImageUrl, ...(Array.isArray(body.referenceImages) ? body.referenceImages : [])].filter(Boolean))];
-          if (refUrls.length > 10) return sendJson(res, 400, { error: 'Qwen accepts up to 10 reference images.' });
           const refs = await Promise.all(refUrls.map(url => refImageBuffer(url)));
           if (refs.some(buffer => !buffer?.length)) return sendJson(res, 400, { error: 'A Qwen reference could not be loaded. Re-upload the image.' });
           const promptText = trendPromptPrefix(source, slug, trendName, tagline) + String(prompt);
@@ -7708,24 +7728,7 @@ RULES:
         // The trend/character reference goes in the TOP-LEVEL imageUrls array.
         if (isNovitaImageModel(selectedModel)) {
           try {
-            let refs = [];
-            if (refImageUrl) {
-              // The generation service must fetch the ref itself — re-host local /
-              // expired references to uguu (same treatment PaxSenix gets below).
-              try {
-                const buf = await refImageBuffer(refImageUrl);
-                if (buf && buf.length) {
-                  let ext = 'jpg', mime = 'image/jpeg';
-                  if (buf[0] === 0x89 && buf[1] === 0x50) { ext = 'png'; mime = 'image/png'; }
-                  else if (buf[0] === 0x52 && buf[1] === 0x49) { ext = 'webp'; mime = 'image/webp'; }
-                  const fd2 = new FormData();
-                  fd2.append('files[]', new Blob([buf], { type: mime }), 'ref.' + ext);
-                  const up = await fetch('https://uguu.se/upload.php', { method: 'POST', body: fd2, signal: AbortSignal.timeout(30000) });
-                  const uj = await up.json().catch(() => ({}));
-                  if (uj && uj.success && uj.files && uj.files[0] && uj.files[0].url) refs = [uj.files[0].url];
-                }
-              } catch (e) { logLine('novita image: ref re-host failed (' + e.message + ') - using prompt only'); }
-            }
+            const refs = await Promise.all(refUrls.map(hostedRef));
             const p = sanitizePrompt(trendPromptPrefix(source, slug, trendName, tagline) + String(prompt));
             logLine(`novita image: ${selectedModel} ${refs.length ? 'i2i' : 't2i'} @ ${ratio}`);
             const task = await novitaSubmit(Object.assign({
@@ -7739,7 +7742,7 @@ RULES:
             if (!imageUrl) throw new Error('render failed or timed out');
             return sendJson(res, 200, { ok: true, imageUrl, model: selectedModel, mode: refs.length ? 'i2i' : 't2i', provider: 'novita' });
           } catch (e) {
-            if (req[STUDIO_WORKER]) return sendJson(res,502,{error:e.message,provider:'novita',model:selectedModel});
+            if (refImageUrl || req[STUDIO_WORKER]) return sendJson(res,e.statusCode || 502,{error:e.message,provider:'novita',model:selectedModel});
             logLine('novita image failed: ' + e.message + ' — falling back to PaxSenix');
             aquaFailureNote = e.message;
             selectedModel = 'nano-banana-2';
@@ -7754,7 +7757,7 @@ RULES:
             // The anchor can be an uploaded character photo (/frames/ref_*.png), a
             // local Logfare render or the trend thumbnail URL.
             const refBuf = refImageUrl ? await refImageBuffer(refImageUrl) : null;
-            if (refImageUrl && !refBuf) logLine('logfare image: ref unavailable - using prompt only');
+            if (refImageUrl && !imageMime(refBuf)) return sendJson(res, 400, { error: 'Reference photo is unavailable or unsupported. Re-upload it.', provider: 'logfare' });
             const p = sanitizePrompt(trendPromptPrefix(source, slug, trendName, tagline) + String(prompt));
             logLine('logfare image: ' + selectedModel + ' ' + (refBuf ? 'i2i' : 't2i') + ' @ ' + ratio);
             const local = await generateLogfareImage(selectedModel, p, String(ratio), refBuf);
@@ -7762,17 +7765,17 @@ RULES:
             try { fs.unlinkSync(local); } catch {}
             return sendJson(res, 200, { ok: true, imageUrl, model: selectedModel, mode: refBuf ? 'i2i' : 't2i', provider: 'logfare' });
           } catch (e) {
+            if (refImageUrl) return sendJson(res, 502, { error: e.message, model: selectedModel, provider: 'logfare' });
             logLine('logfare image failed: ' + e.message + ' — trying another Logfare model');
             aquaFailureNote = e.message;
             const alt = ['flux-2-dev', 'sdxl-lightning', 'gpt-image-2'].find(m2 => m2 !== selectedModel && isLogfareImageModel(m2));
             if (alt) {
               try {
-                const refBuf2 = refImageUrl ? await refImageBuffer(refImageUrl) : null;
                 const p2 = sanitizePrompt(trendPromptPrefix(source, slug, trendName, tagline) + String(prompt));
-                const local2 = await generateLogfareImage(alt, p2, String(ratio), refBuf2);
+                const local2 = await generateLogfareImage(alt, p2, String(ratio));
                 const url2 = await uploadToImageHost(local2, logLine);
                 try { fs.unlinkSync(local2); } catch {}
-                return sendJson(res, 200, { ok: true, imageUrl: url2, model: alt, mode: refBuf2 ? 'i2i' : 't2i', provider: 'logfare' });
+                return sendJson(res, 200, { ok: true, imageUrl: url2, model: alt, mode: 't2i', provider: 'logfare' });
               } catch (e2) { logLine('logfare alternative ' + alt + ' failed: ' + e2.message); aquaFailureNote = e2.message; }
             }
             selectedModel = 'nano-banana-2';
@@ -7783,44 +7786,16 @@ RULES:
         // Direct models answer with the image URL, so the client skips polling.
         if (isAquaImageModel(selectedModel)) {
           try {
-            // AquaDevs can only fetch a public URL, so an uploaded character photo
-            // (served as /frames/ref_*.png) is re-hosted before use.
-            let ref = '';
-            if (refImageUrl) {
-              try {
-                const buf = await refImageBuffer(refImageUrl);
-                if (buf && buf.length) {
-                  let ext = 'jpg', mime = 'image/jpeg';
-                  if (buf[0] === 0x89 && buf[1] === 0x50) { ext = 'png'; mime = 'image/png'; }
-                  else if (buf[0] === 0x52 && buf[1] === 0x49) { ext = 'webp'; mime = 'image/webp'; }
-                  const fd2 = new FormData();
-                  fd2.append('files[]', new Blob([buf], { type: mime }), 'ref.' + ext);
-                  const up = await fetch('https://uguu.se/upload.php', { method: 'POST', body: fd2, signal: AbortSignal.timeout(30000) });
-                  const uj = await up.json().catch(() => ({}));
-                  if (uj && uj.success && uj.files && uj.files[0] && uj.files[0].url) ref = uj.files[0].url;
-                }
-              } catch (e) { logLine('aqua image: ref re-host failed (' + e.message + ') - using prompt only'); }
-            }
+            const ref = refImageUrl ? await hostedRef(refImageUrl) : '';
             const p = sanitizePrompt(trendPromptPrefix(source, slug, trendName, tagline) + String(prompt));
             logLine('aqua image: ' + selectedModel + (ref ? ' i2i' : ' t2i') + ' @ ' + aquaRatio(ratio));
-            // The image-EDIT path (the `image` param) can break upstream while
-            // text-to-image keeps working (AquaDevs origin 502s under load). The
-            // prompt already carries the trend description, so retry as t2i
-            // before falling back to PaxSenix (whose image service is down).
-            let imageUrl;
-            try {
-              imageUrl = await generateAquaImage(selectedModel, p, ratio, ref);
-            } catch (i2iErr) {
-              if (!ref || i2iErr.terminal || i2iErr.permanent) throw i2iErr;
-              logLine('aqua image: i2i failed (' + i2iErr.message + ') - retrying as text-to-image with the trend description');
-              imageUrl = await generateAquaImage(selectedModel, p, ratio, '');
-            }
+            const imageUrl = await generateAquaImage(selectedModel, p, ratio, ref);
             return sendJson(res, 200, { ok: true, imageUrl, model: selectedModel, mode: ref ? 'i2i' : 't2i', provider: 'aqua' });
           } catch (e) {
             // Preserve the selected Aqua provider; a fallback can make another
             // studio appear to work while actually generating with PaxSenix.
             logLine('aqua image failed; selected provider retained: ' + e.message);
-            return sendJson(res, 503, { error: e.message, code: e.code || 'AQUA_IMAGE_ERROR', model: selectedModel, provider: 'aqua' });
+            return sendJson(res, e.statusCode || 503, { error: e.message, code: e.code || 'AQUA_IMAGE_ERROR', model: selectedModel, provider: 'aqua' });
           }
         }
 
@@ -7848,53 +7823,7 @@ RULES:
 
         const endpoint = img2ImgEndpoint(selectedModel);
 
-        // Re-host the reference image (SJinn thumbnails on edit.comfyonline.app, or
-        // an uploaded character photo stored at /frames/ref_*.png) so PaxSenix can
-        // fetch it. PaxSenix rejects comfyonline URLs directly (octet-stream → "URL
-        // does not point to an image"), so we re-upload the image bytes to a public
-        // host that serves raw image bytes. Try uguu.se first, then catbox.moe as
-        // backup. Same path on local and Vercel (no self-proxy needed).
-        let finalImageUrl = refImageUrl;
-        try {
-          const buf = await refImageBuffer(refImageUrl);
-          if (!buf) {
-            logLine('flashloop i2i: ref image unavailable, using original URL');
-          } else {
-            if (buf.length > 500) {
-              // Detect real image type from magic bytes (comfyonline serves octet-stream)
-              let ext = 'jpg', mime = 'image/jpeg';
-              if (buf[0] === 0x89 && buf[1] === 0x50) { ext = 'png'; mime = 'image/png'; }
-              else if (buf[0] === 0x52 && buf[1] === 0x49) { ext = 'webp'; mime = 'image/webp'; }
-
-              // 1) uguu.se (primary)
-              try {
-                const fd2 = new FormData();
-                fd2.append('files[]', new Blob([buf], { type: mime }), `ref.${ext}`);
-                const upRes2 = await fetch('https://uguu.se/upload.php', { method: 'POST', body: fd2, signal: AbortSignal.timeout(30000) });
-                const uj = await upRes2.json().catch(() => ({}));
-                const uguuUrl = uj && uj.files && uj.files[0] && uj.files[0].url;
-                if (uj.success && uguuUrl && uguuUrl.startsWith('http')) {
-                  finalImageUrl = uguuUrl;
-                  logLine(`flashloop i2i: proxied ref image via uguu ${finalImageUrl.slice(0, 70)}`);
-                } else { throw new Error('uguu returned no URL'); }
-              } catch (ugErr) {
-                logLine(`flashloop i2i: uguu failed (${ugErr.message}), trying catbox`);
-                // 2) catbox.moe (backup)
-                try {
-                  const fd = new FormData();
-                  fd.append('reqtype', 'fileupload');
-                  fd.append('fileToUpload', new Blob([buf], { type: mime }), `ref.${ext}`);
-                  const upRes = await fetch('https://catbox.moe/user/api.php', { method: 'POST', body: fd, signal: AbortSignal.timeout(30000) });
-                  const catUrl = (await upRes.text()).trim();
-                  if (catUrl.startsWith('http')) {
-                    finalImageUrl = catUrl;
-                    logLine(`flashloop i2i: proxied ref image via catbox ${finalImageUrl.slice(0, 70)}`);
-                  } else { logLine(`flashloop i2i: catbox returned no URL, using original`); }
-                } catch (catErr) { logLine(`flashloop i2i: catbox also failed (${catErr.message}), using original URL`); }
-              }
-            }
-          }
-        } catch (fetchErr) { logLine(`flashloop i2i: ref fetch failed (${fetchErr.message}), using original URL`); }
+        const hostedUrls = await Promise.all(refUrls.map(hostedRef));
 
         // Build a mode-aware anchor prefix. Concept trends must reproduce the trend
         // (subject + action + look); style formats only take the LOOK from the ref.
@@ -7907,8 +7836,8 @@ RULES:
         }
         const anchoredPrompt = stylePrefix + prompt;
         const sanitized = sanitizePrompt(anchoredPrompt);
-        const postBody = JSON.stringify({ prompt: sanitized, model: selectedModel, ratio: String(ratio), image_urls: [finalImageUrl] });
-        logLine(`flashloop i2i: submitting ${selectedModel}${trendName ? ' for "' + trendName + '"' : ''} with ref ${finalImageUrl.slice(0, 80)}…`);
+        const postBody = JSON.stringify({ prompt: sanitized, model: selectedModel, ratio: String(ratio), image_urls: hostedUrls });
+        logLine(`flashloop i2i: submitting ${selectedModel} with ${hostedUrls.length} reference(s)`);
 
         let taskUrl = null;
         for (let attempt = 1; attempt <= 5; attempt++) {
@@ -7925,7 +7854,7 @@ RULES:
 
         if (!taskUrl) return sendJson(res, 500, { error: (aquaFailureNote ? `Aqua image failed (${aquaFailureNote}) and PaxSenix fallback failed too. ` : '') + `Failed to submit i2i task with ${selectedModel} after 5 attempts` });
         return sendJson(res, 200, { ok: true, taskUrl, model: selectedModel, mode: 'i2i' });
-      } catch (e) { logLine('flashloop i2i: ' + e.message); return sendJson(res, e.code === 'FLAMA_IMAGE_ERROR' ? e.statusCode : 500, { error: e.message }); }
+      } catch (e) { logLine('flashloop i2i: ' + e.message); return sendJson(res, e.statusCode || 500, { error: e.message }); }
     }
 
     // ---- Flashloop / SJinn "Make Video" — one scene per request, seamlessly
@@ -7944,7 +7873,7 @@ RULES:
     // Omni-flash keeps the old synchronous behaviour (its clips render fast enough).
     if(p==='/api/storyboard/chain-anchor'&&req.method==='POST'){
       const worker=req[STUDIO_WORKER];
-      if(worker?.source!=='storyboard')return sendJson(res,403,{error:'Use the saved Storyboard job queue.'});
+      if(!worker)return sendJson(res,403,{error:'Use the saved studio job queue.'});
       const body=await readBody(req);
       try{
         const anchor=await recoverStoryboardAnchor(worker,body.clipUrl,body.duration,body.model);
@@ -7968,7 +7897,7 @@ RULES:
       // so the prompt check only applies when submitting a new render.
       if (!pollTaskId && !prompt) return sendJson(res, 400, { error: 'prompt required' });
        const MODEL = [flama.VIDEO_MODEL,mediaio.VIDEO_MODEL].includes(bodyModel) || isGiz(bodyModel,'video') || trey6.is(bodyModel,'video') || isNovitaVideoModel(bodyModel) || (worker?.source==='storyboard'&&['grok-video','veo-3.1','omni-flash'].includes(bodyModel)) ? bodyModel : 'omni-flash';
-       const strictChain=worker?.source==='storyboard'&&body.requiresChain===true;
+       const strictChain=Boolean(worker)&&body.requiresChain===true;
        if(strictChain&&!pollTaskId){
          if((isNovitaVideoModel(MODEL)&&!novitaAcceptsImage(MODEL))||(trey6.is(MODEL,'video')&&!trey6.meta(MODEL).frames))return sendJson(res,400,{error:`${MODEL} does not support an explicit opening frame. Choose an image-to-video model or disable Seamless Scene Chaining. No new render was submitted.`});
          if(!/^https:\/\//i.test(chainAnchor))return sendJson(res,400,{error:'The previous cut frame is unavailable. No unchained render was submitted.'});
@@ -7984,7 +7913,7 @@ RULES:
       const out = path.join(flashVideoDir, `flash_scene_${String(sceneN).padStart(2, '0')}.mp4`);
       const anchorPng = path.join(flashFramesDir, `flash_chain_${String(sceneN).padStart(2, '0')}.png`);
       const characterReferences=worker?.source==='storyboard'&&body.consistency!==false
-        ? (body.characters||[]).filter(c=>(body.framesData?.[0]?.characters_present||[]).includes(c.id)&&c.reference_style===body.style).map(c=>c.reference_image_url).filter(Boolean)
+        ? (body.characters||[]).filter(c=>(body.framesData?.[0]?.characters_present||[]).includes(c.id)&&(!c.reference_style||c.reference_style===body.style)).map(c=>c.reference_image_url).filter(Boolean)
         : (body.referenceImages||[]);
        if(!pollTaskId&&isGiz(MODEL,'video'))giz.shape(MODEL,{prompt,ratio,duration:Number(bodyDuration)||8,image:imageUrl||undefined,chainAnchor:chainAnchor||undefined,references:characterReferences},body.giz?.[MODEL]||{});
        const treyParams={prompt,ratio,resolution,duration:bodyDuration,image:imageUrl,chainAnchor,references:characterReferences};
@@ -8013,7 +7942,7 @@ RULES:
                    hosted=signed;
                  }catch(e){logLine(`Trey6 scene ${sceneN}: private opening-frame hosting unavailable (${e.message}); trying image hosts.`);}
                }
-               hosted||=await uploadToImageHost(jpeg,logLine,studioTimeout(15000));
+               hosted||=IS_VERCEL ? await studioFrames.save(await fsp.readFile(jpeg)) : await uploadToImageHost(jpeg,logLine,studioTimeout(15000));
                if(!/^https:\/\//i.test(hosted))throw Error('Image hosting did not return a usable HTTPS link.');
                treyParams.image=hosted;treyParams.chainAnchor=chainAnchor?hosted:'';
              }catch{
@@ -8108,7 +8037,7 @@ RULES:
                 await new Promise((resolve, reject) => {
                   execFile(ffmpegBin(), ['-y', '-i', tmp, '-q:v', '2', jpg], { timeout: 60000 }, err => err ? reject(err) : resolve());
                 });
-                anchor = await uploadToImageHost(jpg, logLine);
+                anchor = IS_VERCEL && worker ? await studioFrames.save(await fsp.readFile(jpg)) : await uploadToImageHost(jpg, logLine);
                 logLine(`flashloop video scene ${sceneN}: anchor re-hosted as JPG`);
               } catch (e) { if(strictChain&&MODEL==='omni-flash')throw Error('Could not prepare the previous frame for Omni Flash. No unchained render was submitted.');logLine(`flashloop video scene ${sceneN}: anchor re-host failed (${e.message}) — trying as-is`); }
               finally { for (const f of [anchorTmp, anchorTmp && anchorTmp + '.jpg']) { try { if (f) fs.unlinkSync(f); } catch {} } }
@@ -8181,9 +8110,9 @@ RULES:
           // Extract the final frame → host it as the chain anchor for the NEXT scene.
           let chainUrl = '';
            try {
-             if(worker?.source==='storyboard')await extractStoryboardCutFrame(out,anchorPng,bodyDuration);
+             if(worker)await extractStoryboardCutFrame(out,anchorPng,bodyDuration);
              else await extractLastFrame(out, anchorPng);
-            chainUrl = await uploadVideoImage(anchorPng, MODEL) || '';
+            chainUrl = (worker ? await hostStudioCutFrame(anchorPng, MODEL) : await uploadVideoImage(anchorPng, MODEL)) || '';
           } catch (e) { logLine(`flashloop video scene ${sceneN}: chain anchor extraction failed: ${e.message}`); }
           // Vercel invocations do not share /tmp. Upload the finished clip so the
           // later combine request can fetch it even when it lands on another

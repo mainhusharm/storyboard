@@ -146,7 +146,7 @@ function publicJob(j) {
      options:{giz:j.input.giz,musicModel:j.input.musicModel,musicVolume:j.input.musicVolume,narrationEngine:j.input.narrationEngine,model:j.input.model,imageModel:j.input.imageModel,...(j.input.model===flama.VIDEO_MODEL||giz.meta(j.input.model)?.kind==='video'||trey6.is(j.input.model,'video')?{ratio:j.input.ratio,resolution:j.input.resolution}:{})},result:j.result, script:j.input.kind==='film'?{scenes:j.input.scenes,title:j.input.title,sceneLength:j.input.duration}:j.input.kind==='image'?j.input.story:undefined, logs:j.logs, background:true };
 }
 function createStudioJobs({ store, publish, execute, pollImage, now = Date.now, leaseMs = 330000 }) {
-  const note = (j, message) => { j.message = message; j.logs.push(message); j.logs = j.logs.slice(-120); };
+  const note = (j, message) => { j.message = message; if(j.logs.at(-1)!==message)j.logs.push(message); j.logs = j.logs.slice(-120); };
   async function schedule(j, delay = 0) { if (j && !TERMINAL.has(j.status)) await publish({ id:j.id }, delay); }
   function next(j) {
     if(j.input.kind==='storyboard')return storyboardFlow.next(j);
@@ -170,6 +170,7 @@ function createStudioJobs({ store, publish, execute, pollImage, now = Date.now, 
     }
     const s = j.scenes[i];
     const anchor = j.input.chained && i > 0 ? j.scenes[i-1].chain : '';
+    if(j.input.chained && i>0 && !anchor && !s.task)return {kind:'chain-anchor',i:i-1,key:'chain-anchor:'+(i-1)};
     const trey=trey6.meta(j.input.model);
     const hasOpening = s.image || anchor || (trey?.kind==='video'&&!trey.frames&&!trey.maxRefs) || (giz.meta(j.input.model)?.kind==='video'&&giz.usesVideoOpening(j.input.giz?.[j.input.model]));
     const kind = s.task ? 'video-poll' : (s.imageTask ? 'image-poll' : (!hasOpening ? 'image' : 'video'));
@@ -186,7 +187,7 @@ function createStudioJobs({ store, publish, execute, pollImage, now = Date.now, 
         j.status='failed'; j.error='A worker stopped during '+j.inflight.kind+'. Saved scenes are retained. The step was not submitted again to avoid duplicate charges.'; note(j,j.error); return;
       }
       operation = next(j); j.inflight=operation; j.leaseUntil=now()+leaseMs; j.leaseToken=token; j.status='running';
-      const label={'image':'generating image','image-poll':'image rendering','video':'starting video','video-poll':'video rendering','normalize':'preparing final cut','outline':'planning script','write-scene':'writing script','prompt-single':'writing script'};
+      const label={'image':'generating image','image-poll':'image rendering','video':'starting video','video-poll':'video rendering','chain-anchor':'recovering the last frame','normalize':'preparing final cut','outline':'planning script','write-scene':'writing script','prompt-single':'writing script'};
       j.phase=operation.kind;
       if(j.input.kind==='storyboard'){note(j,storyboardFlow.label(j,operation));return;}
       note(j, operation.kind==='combine' ? 'Combining final film…' : (operation.i===undefined?'':('Scene '+(operation.i+1)+'/'+j.scenes.length+': '))+label[operation.kind]+'…');
@@ -212,7 +213,14 @@ function createStudioJobs({ store, publish, execute, pollImage, now = Date.now, 
         result={...r,taskUrl:r.task};
       }
       else if (op.kind==='image') result = await execute(claimed, '/api/flashloop/generate-i2i', {...base, model:input.imageModel,prompt:input.scenes[op.i].imagePrompt,refImageUrl:input.refImageUrl,referenceImages:input.referenceImages,modelscope:input.modelscope,trendName:input.trendName,tagline:input.tagline,slug:input.slug});
-      else if (op.kind==='video' || op.kind==='video-poll') result = await execute(claimed, '/api/flashloop/generate-video', {...base,scene:op.i+1,prompt:input.scenes[op.i].videoPrompt,imageUrl:scene.image,chainAnchor:op.anchor,pollTask:scene.task||'',referenceImages:input.referenceImages});
+      else if(op.kind==='chain-anchor'){
+        result=await execute(claimed,'/api/storyboard/chain-anchor',{clipUrl:scene.clip,duration:input.duration,model:input.model});
+        if(!/^https:\/\//i.test(result.chain_image_url||''))throw Error(result.error||'Could not recover the last frame. Saved clips were retained.');
+      }
+      else if (op.kind==='video' || op.kind==='video-poll') {
+        const requiresChain=input.chained && op.i>0;
+        result = await execute(claimed, '/api/flashloop/generate-video', {...base,scene:op.i+1,prompt:input.scenes[op.i].videoPrompt,imageUrl:requiresChain?'':scene.image,chainAnchor:op.anchor,requiresChain,previousClip:requiresChain?claimed.scenes[op.i-1].clip:'',previousDuration:input.duration,pollTask:scene.task||'',referenceImages:input.referenceImages});
+      }
       else if (op.kind==='normalize') result = await execute(claimed, '/api/flashloop/combine', {...base,scenes:[op.i+1],clipUrls:[scene.clip],normalizeOnly:true});
       else result = await execute(claimed, '/api/flashloop/combine', {...base,scenes:claimed.scenes.map((_,i)=>i+1),clipUrls:claimed.scenes.map(s=>s.normalized),preNormalized:true,musicUrl:claimed.music||input.musicUrl,narrationUrl:claimed.voice});
       if (result.error && !result.pending) throw new Error(result.error);
@@ -248,6 +256,8 @@ function createStudioJobs({ store, publish, execute, pollImage, now = Date.now, 
         if (result.imageUrl) { s.image=result.imageUrl;s.imageUrls=result.urls;s.imageOutput=result.output; s.imageTask=''; s.stage='image-ready'; if(input.kind==='image'){j.status='completed';j.result={imageUrl:result.imageUrl,urls:result.urls,output:result.output,sceneIndex:input.sceneIndex};note(j,'Image ready.');} }
         else if (result.taskUrl) { s.imageTask=result.taskUrl; s.stage='image-rendering'; }
         else if (!result.pending) { j.status='failed'; j.error='Image provider returned no image or task.'; }
+      } else if(op.kind==='chain-anchor'){
+        s.chain=result.chain_image_url;
       } else if (op.kind==='video' || op.kind==='video-poll') {
         if (result.pending && result.task) { s.task=result.task; s.stage='video-rendering'; }
         else if (result.clip_url) { s.clip=result.clip_url; s.chain=result.chain_image_url||''; s.task=''; s.stage='video-ready'; }

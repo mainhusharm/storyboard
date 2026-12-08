@@ -11,7 +11,7 @@ test('Trey6 exposes media only and never submits 480p',()=>{
  const videos=trey6.models.filter(m=>m.kind==='video');assert.equal(videos.length,8);
  for(const m of videos){assert.equal(m.resolutions.some(r=>/480/i.test(r)),false);assert.ok(m.resolutions.includes(trey6.shape(m.id,{prompt:'Scene',resolution:'480p'}).resolution));}
  assert.deepEqual(trey6.shape(image,{prompt:'Person',ratio:'1:1',references:['https://fixture.test/person.png']}),{model:'nano-banana-pro',prompt:'Person',aspect_ratio:'1:1',resolution:'1K',image_urls:['https://fixture.test/person.png']});
- assert.equal(trey6.shape('trey6:gptimg2',{prompt:'Person',references:['https://fixture.test/person.png']}).image_urls,undefined);
+ assert.throws(()=>trey6.shape('trey6:gptimg2',{prompt:'Person',references:['https://fixture.test/person.png']}),/cannot use a reference photo/);
  assert.deepEqual(trey6.shape('trey6:minimax-h3',{prompt:'Walk',duration:15,ratio:'9:16',image:'https://fixture.test/image.png',chainAnchor:'https://fixture.test/end.png',resolution:'2K'}),{model:'minimax-h3',prompt:'Walk',aspect_ratio:'9:16',resolution:'2K',duration:12,start_frame:'https://fixture.test/end.png'});
 });
 

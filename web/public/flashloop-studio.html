@@ -476,7 +476,7 @@ function vaultPayload(payload) {
 // one, the character becomes the i2i anchor for scene images (so the face stays
 // the same); without one only the description text is injected into the prompts.
 let references = [];
-let uploadingRef = -1; // index currently uploading a photo
+const uploadingRefs = new Set();
 
 function renderRefs(){
   const container = $('references');
@@ -488,8 +488,8 @@ function renderRefs(){
           ? `<img src="${escapeHtml(r.imageUrl)}" alt="reference" style="width:66px;height:66px;object-fit:cover;border-radius:8px;border:1px solid var(--line2);display:block">
              <button type="button" data-clearimg="${i}" style="width:100%;margin-top:4px;padding:2px 0;justify-content:center;font-size:10px;background:transparent;border-color:var(--line2);color:var(--faint)">clear</button>`
           : `<label title="Upload a reference photo" style="display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;width:66px;height:66px;border:1px dashed var(--line2);border-radius:8px;cursor:pointer;font-size:10px;color:var(--faint);text-align:center;line-height:1.25">
-               ${uploadingRef === i ? '<div class="spinner" style="width:14px;height:14px"></div>' : '📷<br>photo'}
-               <input type="file" accept="image/*" data-upload="${i}" style="display:none">
+               ${uploadingRefs.has(r) ? '<div class="spinner" style="width:14px;height:14px"></div>' : '📷<br>photo'}
+               <input type="file" accept="image/png,image/jpeg,image/webp" data-upload="${i}" ${uploadingRefs.has(r)?'disabled':''} style="display:none">
              </label>`}
       </div>
       <input type="text" data-idx="${i}" data-field="name" value="${escapeHtml(r.name)}" placeholder="Kairo" style="width:140px;flex:none;text-transform:lowercase">
@@ -518,7 +518,8 @@ function renderRefs(){
 async function uploadRefImage(i, file){
   const err = $('error');
   err.classList.remove('visible');
-  uploadingRef = i;
+  const row = references[i];
+  uploadingRefs.add(row);
   renderRefs();
   try {
     if (file.size > 8 * 1024 * 1024) throw new Error('image is larger than 8MB');
@@ -534,14 +535,14 @@ async function uploadRefImage(i, file){
     });
     const j = await r.json().catch(() => ({}));
     if (!r.ok || j.error) throw new Error(j.error || ('HTTP ' + r.status));
-    references[i].imageUrl = j.url || j.local || '';
+    if (!references.includes(row)) return;
+    if (!/^https:\/\//i.test(j.url || '')) throw new Error('No public photo URL was returned. Please retry the upload.');
+    row.imageUrl = j.url;
     showToast('Reference photo added ✓');
   } catch (e) {
     err.textContent = 'Reference photo upload failed: ' + e.message;
     err.classList.add('visible');
-  }
-  uploadingRef = -1;
-  renderRefs();
+  } finally { uploadingRefs.delete(row); renderRefs(); }
 }
 
 // "+ Add @Reference" — this button had NO click handler, so adding a character did
@@ -555,14 +556,16 @@ $('btnAddRef').onclick = () => {
 };
 renderRefs();
 
-// The first named reference WITH a photo anchors scene images (character
-// consistency); with no photo the trend thumbnail stays the anchor (style match).
+// A photo does not need a character handle to anchor a scene.
 function refAnchorUrl(){
-  const r = references.find(x => x.imageUrl && String(x.name || '').trim());
+  const r = references.find(x => x.imageUrl);
   return r ? r.imageUrl : '';
 }
 
-function getRefs(){ return references.filter(r => r.name.trim()).map(r => ({ name: r.name.trim().replace(/^@/,''), description: r.description.trim(), imageUrl: r.imageUrl || '' })); }
+function getRefs(){
+  if (references.some(r => uploadingRefs.has(r))) throw Error('Wait for the reference photo upload to finish.');
+  return references.map((r,i) => ({ name: r.name.trim().replace(/^@/,'') || ((r.description.trim() || r.imageUrl) ? 'Reference '+(i+1) : ''), description: r.description.trim(), imageUrl: r.imageUrl || '' })).filter(r => r.name);
+}
 
 // The TOTAL Video Length dropdown is the authority on the SCENE COUNT.
 // "30s — 1 prompt" is the only mode that yields a single prompt, so there Scene
