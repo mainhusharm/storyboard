@@ -150,9 +150,11 @@
       }};
       new MutationObserver(append).observe(el,{childList:true});append();
     }
-    let previous;
+    let previous,treySelection;
     const syncTrey=()=>{
       const m=treyVideo();
+      if(m?.id===treySelection)return;
+      treySelection=m?.id;
       if(previous){for(const [el,nodes,value]of previous){el.replaceChildren(...nodes);el.value=value;}previous=null;}
       if(!m)return;
       const controls=[resolution,length,get('ratio'),get('sceneLength')].filter(el=>el?.tagName==='SELECT');
@@ -170,7 +172,7 @@
     addAudioSelectors();
     // The Storyboard narration dropdown hosts Giz speech models too — give them the same advanced controls.
     if(get('narrationEngine'))entries.push(['narrationEngine','speech']);
-    for(const [id,kind]of entries){const el=get(id);if(!el)continue;let changedByUser=false;const update=()=>{for(const m of models.filter(m=>m.kind===kind))if(!Array.from(el.options).some(o=>o.value===m.id))el.append(new Option(m.label,m.id));if(!changedByUser&&selection[id]!==undefined&&Array.from(el.options).some(o=>o.value===selection[id]))el.value=selection[id];render(el);if(kind==='video')document.dispatchEvent(new Event('giz-video-settings'));};
+    for(const [id,kind]of entries){const el=get(id);if(!el)continue;let changedByUser=false;const update=()=>{for(const m of models.filter(m=>m.kind===kind))if(!Array.from(el.options).some(o=>o.value===m.id))el.append(new Option(m.label,m.id));if(!changedByUser&&selection[id]!==undefined&&Array.from(el.options).some(o=>o.value===selection[id]))el.value=selection[id];render(el);if(kind==='video'){syncTrey();document.dispatchEvent(new Event('giz-video-settings'));}};
       el.addEventListener('change',()=>{changedByUser=true;selection[id]=el.value;persist();render(el);if(kind==='video'){const box=boxes.get(id);if(!box.hidden)box.open=true;document.dispatchEvent(new Event('giz-video-settings'));}});new MutationObserver(update).observe(el,{childList:true});update();}
     for(const id of ['ratio','clipDuration','mvDuration','sceneLength','duration'])get(id)?.addEventListener('change',()=>{for(const box of boxes.values())if(!box.hidden)box.refreshVideo?.();});
   }).catch(()=>{});

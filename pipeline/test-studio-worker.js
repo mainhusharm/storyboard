@@ -172,16 +172,16 @@ test('Storyboard restores a missing cut frame from a saved clip before submittin
  assert.equal(input.image,saved.scenes[0].chain_image_url);assert.match(input.image,/^https:\/\/fixture.test\/hosted\//);assert.notEqual(input.image,'https://fixture.test/image.png');
 });
 
-test('Trey6 H3 sends a prepared JPEG and clamps an old 15-second Storyboard setting',async t=>{
+test('Trey6 H3 sends a prepared JPEG and preserves a 15-second Storyboard setting',async t=>{
  const old=process.env.TREY6_API_KEY;process.env.TREY6_API_KEY='fixture-key';t.after(()=>{if(old===undefined)delete process.env.TREY6_API_KEY;else process.env.TREY6_API_KEY=old;});
  const offset=external.length, jobs=handler.__internal.studioJobs;
  const image='https://fixture.test/trey6-opening.png';
  hosted.set(image,execFileSync(require('ffmpeg-static'),['-v','error','-i',path.join(root,'fixture.mp4'),'-frames:v','1','-c:v','png','-f','image2pipe','pipe:1']));
  const job=await jobs.start(alice.user,{kind:'storyboard',mode:'videos',requestKey:'trey6-h3-jpeg-12345',videoModel:'trey6:minimax-h3',clipDuration:15,resolution:'768P',ratio:'9:16',framesData:[{frame:1,animation_prompt:'Camera moves',generated_image_url:image}]});
  let steps=0;while(messages.length){await handler.processStudioJob(messages.shift().m);assert.ok(++steps<10);}
- const saved=await jobs.get(alice.user,job.id);assert.equal(saved.status,'completed',JSON.stringify(saved));assert.equal(saved.board.frames[0].duration_sec,12);
+ const saved=await jobs.get(alice.user,job.id);assert.equal(saved.status,'completed',JSON.stringify(saved));assert.equal(saved.board.frames[0].duration_sec,15);
  const calls=external.slice(offset).filter(r=>r.url==='https://api.trey6.dev/v1/submit');assert.equal(calls.length,1);
- const input=JSON.parse(calls[0].body);assert.equal(input.duration,12);assert.equal(input.resolution,'768P');assert.equal(input.aspect_ratio,'9:16');
+ const input=JSON.parse(calls[0].body);assert.equal(input.duration,15);assert.equal(input.resolution,'768P');assert.equal(input.aspect_ratio,'9:16');
  assert.match(input.start_frame,/\/image\.jpg$/);assert.equal(hosted.get(input.start_frame)?.subarray(0,2).toString('hex'),'ffd8');
  const decoded=require('node:child_process').spawnSync(require('ffmpeg-static'),['-i','pipe:0','-f','null','-'],{input:hosted.get(input.start_frame),encoding:'utf8'});
  assert.equal(decoded.status,0);assert.match(decoded.stderr,/1080x1920/);

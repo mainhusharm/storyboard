@@ -222,6 +222,7 @@ The Director AI will:
         <option value="600">10 minutes (100 shots)</option>
       </select>
       <label class="f">Clip duration (per shot)</label>
+      <div style="font-size:11px;color:var(--dim)">Trey6: choose MiniMax H3 for 15s, or Seedance 2.5 for 25s and 30s per shot.</div>
       <div style="font-size:10.5px;color:var(--dim);margin:-4px 0 6px;line-height:1.5">Shots = target duration ÷ clip duration — e.g. 1 minute target with 30s Wan 3.0 clips = <b>2 shots</b> (2 rendered videos)</div>
       <select id="clipDuration">
         <option value="6" selected>6 seconds — Grok Video default</option>
@@ -623,7 +624,7 @@ async function init(){
     const mediaio=$('videoModel').value==='mediaio:minimax-h3';
     const resolution=$('videoResolution');
     if(mediaio){$('clipDuration').value='15';resolution.value='768P';}
-    else if(resolution.value==='768P')resolution.value='1080P';
+    else if(resolution.value==='768P'&&!$('videoModel').value.startsWith('trey6:'))resolution.value='1080P';
     resolution.disabled=mediaio||$('videoModel').value.startsWith('giz:');
     if(flama||mediaio){
       if(!['16:9','9:16'].includes($('ratio').value))$('ratio').value=$('ratio').value==='3:4'?'9:16':'16:9';

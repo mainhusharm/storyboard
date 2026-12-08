@@ -74,10 +74,24 @@ test('Giz model discovery, advanced controls and selections work across all stud
   await page.$$eval('details',els=>els.forEach(e=>{if(e.querySelector('[data-giz-field]'))e.open=true;}));
   const bad=await page.$$eval('[data-giz-field]',els=>els.filter(e=>{const r=e.getBoundingClientRect();return !(r.width>0&&r.width<=390);}).map(e=>e.dataset.gizField+':'+Math.round(e.getBoundingClientRect().width)));
   assert.deepEqual(bad,[]);
-  await page.select('#'+video,'trey6:seedance-2.5');
-  assert.deepEqual(await page.$$eval('#mvResolution option,#videoResolution option',opts=>opts.map(o=>o.value)),['720p','1080p'],route);
-  await page.select('#'+video,'trey6:seedance-2.0-mini');
-  assert.deepEqual(await page.$$eval('#mvResolution option,#videoResolution option',opts=>opts.map(o=>o.value)),['720p'],route);
+   for(const [model,expected] of Object.entries({'seedance-2.5':['720p','1080p'],'seedance-2.0':['720p','1080p','4k'],'seedance-2.0-mini':['720p'],'minimax-h3':['768P','2K'],'hidream-video-1.1':['720p','1080p','2K','4K'],happyhorse:['720p'],'kling-3-omni':['720p','1080p'],'omni-flash-video':['720p','1080p','4k']})){
+     await page.select('#'+video,'trey6:'+model);
+     assert.deepEqual(await page.$$eval('#mvResolution option,#videoResolution option',opts=>opts.map(o=>o.value)),expected,route+' '+model);
+   }
+   await page.select('#'+video,'trey6:minimax-h3');
+   assert.equal(await page.$eval('#mvResolution,#videoResolution',el=>el.value),'768P',route);
+   const duration=await page.$eval('#mvDuration,#clipDuration',el=>el.tagName);
+   const resolutionSelector=studio?'#mvResolution':'#videoResolution';
+   await page.select(resolutionSelector,'2K');
+   if(duration==='SELECT') await page.select(studio?'#mvDuration':'#clipDuration','15');
+   else await page.$eval('#clipDuration',el=>{el.value='15';el.dispatchEvent(new Event('change',{bubbles:true}));});
+   assert.equal(await page.$eval('#mvDuration,#clipDuration',el=>el.value),'15',route);
+   assert.equal(await page.$eval(resolutionSelector,el=>el.value),'2K',route);
+   await page.evaluate(()=>document.dispatchEvent(new Event('trey6-video-restore')));
+   assert.equal(await page.$eval(resolutionSelector,el=>el.value),'2K',route);
+   await page.select('#'+video,'giz:ltx2-5-distilled');
+   await page.select('#'+video,'trey6:minimax-h3');
+   assert.equal(await page.$eval('#mvResolution,#videoResolution',el=>el.value),'768P',route);
   assert.ok(await page.$('#'+image+' option[value="trey6:nano-banana-2"]'),route);
   await page.close();
  }

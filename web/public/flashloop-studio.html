@@ -369,7 +369,7 @@ A different story…" style="width:100%;min-height:150px"></textarea><button id=
             <option value="25">25s</option>
             <option value="30">30s</option>
           </select>
-          <div class="hint">Wan 3.0 goes up to 30s. Giz models go up to 20s; their video settings can override this duration.</div>
+          <div class="hint">Trey6: choose MiniMax H3 for 15s, or Seedance 2.5 for 25s and 30s. Wan 3.0 also goes up to 30s.</div>
         </div>
       </div>
       <div class="field" style="max-width:260px;margin:0 0 12px">
@@ -584,9 +584,9 @@ function syncSceneLength() {
   d.querySelector('[value="30"]').textContent='~2 min ('+Math.max(2,Math.round(120/per))+' scenes at '+per+'s each)';
   if (single) {
     if (!wasSingle && sl.value !== '30') lastSceneLen = sl.value;
-    sl.value = '30';
-  } else if (wasSingle && sl.value === '30') {
-    sl.value = lastSceneLen || '8';
+    sl.value = String(window.SBTrey6?.duration(30) ?? 30);
+  } else if (wasSingle) {
+    sl.value = String(window.SBTrey6?.duration(Number(lastSceneLen)) ?? (lastSceneLen || '8'));
   }
   wasSingle = single;
   sl.disabled = single;
@@ -597,7 +597,7 @@ function syncSceneLength() {
   const hint = sl.parentElement && sl.parentElement.querySelector('.hint');
   if (hint) {
     hint.textContent = single
-      ? 'One prompt. Giz uses the clip length shown in its video settings; other models plan 30s.'
+      ? 'One prompt. Trey6 and Giz use the clip length supported by the selected video model.'
       : "Each scene's video prompt is timed exactly to this. The scene count is the total length above \u00f7 this value (e.g. ~2 min \u00f7 30s = 4 scenes).";
   }
 }
@@ -800,7 +800,7 @@ function syncMvEngine(){
   syncMvDuration();
   syncVideoRatio();
   const resolution=$('mvResolution');
-  if(isMediaioVideo())resolution.value='768P';else if(resolution.value==='768P')resolution.value='1080P';
+  if(isMediaioVideo())resolution.value='768P';else if(resolution.value==='768P'&&!v.startsWith('trey6:'))resolution.value='1080P';
   resolution.disabled=isMediaioVideo()||v.startsWith('giz:');
   const s=$('mvSummary'); if(s) s.textContent=mvSummaryText();
 }
