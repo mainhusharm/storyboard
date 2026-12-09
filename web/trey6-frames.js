@@ -8,17 +8,24 @@ const ROUTE='/api/trey6/opening/';
 const TTL=24*60*60*1000;
 const FILE=/^(\d{13})-[a-f0-9-]{36}\.jpg$/;
 
-function createTrey6Frames({secret,origin,blob,now=Date.now}={}){
+function createTrey6Frames({secret,origin,blob,now=Date.now,fetchImpl=(...args)=>fetch(...args)}={}){
  const api=()=>blob||require('@vercel/blob');
  const options=()=>{const storeId=(process.env.BLOB_STORE_ID||process.env.BLOB_READ_WRITE_TOKEN_STORE_ID||'').trim();return storeId?{storeId}:{};};
  const sign=name=>createHmac('sha256',secret).update(PREFIX+name).digest('base64url');
- return {
-  async save(bytes){
+ async function save(bytes){
    const base=new URL(origin||'');
    if(!secret||base.protocol!=='https:'||base.username||base.password)throw Error('The Trey6 opening-frame HTTPS origin is not configured.');
    const name=`${now()+TTL}-${randomUUID()}.jpg`;
    await api().put(PREFIX+name,bytes,{...options(),access:'private',contentType:'image/jpeg',addRandomSuffix:false,allowOverwrite:false,abortSignal:AbortSignal.timeout(20000)});
    const url=new URL(ROUTE+name,base.origin);url.searchParams.set('sig',sign(name));return url.href;
+ }
+ return {
+  save,
+  async publish(bytes,{timeout=10000}={}){
+   const link=await save(bytes);
+   const check=await fetchImpl(link,{method:'HEAD',redirect:'error',signal:AbortSignal.timeout(timeout)});
+   if(!check.ok||!check.headers.get('content-type')?.startsWith('image/jpeg'))throw Error('The signed opening-frame route is not accessible.');
+   return link;
   },
   async handle(req,res,url){
    if(!url.pathname.startsWith(ROUTE))return false;

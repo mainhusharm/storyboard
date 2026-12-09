@@ -70,7 +70,7 @@ function createTrey6({getKey=()=>process.env.TREY6_API_KEY,fetchImpl=(...args)=>
    const id=String(task).slice(PREFIX.length);
    if(!String(task).startsWith(PREFIX)||!validTaskId(id))throw error('Invalid Trey6 task.',{permanent:true});
    let result;try{result=await request('/v1/status/'+id);}catch(e){if(e.permanent)throw e;return {pending:true};}
-   if(['failed','cancelled','canceled'].includes(result?.status))return {failed:true,error:'Trey6 generation failed: '+String(result.error||'The provider did not give a reason.').slice(0,500)+(result.refunded===true?' Trey6 reports this task was refunded.':'')};
+   if(['failed','cancelled','canceled'].includes(result?.status))return {failed:true,refunded:result.refunded===true,providerError:String(result.error||'').slice(0,500),error:'Trey6 generation failed: '+String(result.error||'The provider did not give a reason.').slice(0,500)+(result.refunded===true?' Trey6 reports this task was refunded.':'')};
    if(['pending','queued','processing','running','submitted'].includes(result?.status))return {pending:true};
    if(result?.status!=='succeeded'||!https(result.url))throw error('Trey6 did not return a usable media URL. The task was not submitted again.',{permanent:true});
    return {url:result.url};

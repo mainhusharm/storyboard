@@ -31,12 +31,16 @@ test('Trey6 submits once, polls the same task, and does not expose credentials',
 });
 
 test('Trey6 9302 is a terminal poll result and reports a refund only when confirmed',async()=>{
+ let refunded=true;
  const provider=trey6.createTrey6({getKey:()=> 'mock-key',fetchImpl:async(url,options)=>{
   assert.equal(options.method,'GET');
-  return Response.json({status:'failed',error:'System error (code 9302)',refunded:true});
+  return Response.json({status:'failed',error:'System error (code 9302)',refunded});
  }});
  const result=await provider.poll('trey6:task:original-123');
- assert.equal(result.failed,true);assert.match(result.error,/9302.*refunded/);
+ assert.equal(result.failed,true);assert.equal(result.refunded,true);assert.equal(result.providerError,'System error (code 9302)');assert.match(result.error,/9302.*refunded/);
+ refunded=false;
+ const unconfirmed=await provider.poll('trey6:task:original-123');
+ assert.equal(unconfirmed.failed,true);assert.equal(unconfirmed.refunded,false);assert.doesNotMatch(unconfirmed.error,/refunded/);
 });
 
 test('saved Storyboard and Flashloop/SJinn jobs preserve selected Trey6 models and valid settings',async()=>{

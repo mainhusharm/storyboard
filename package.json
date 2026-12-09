@@ -7,6 +7,7 @@
     "start": "node web/server.js",
     "dev": "node web/server.js",
     "build": "node scripts/sync-public.js",
+    "mediaio:connect": "node pipeline/connect-mediaio.js",
     "test:vault": "node pipeline/test-vault-store.js && node pipeline/test-vault-api.js",
     "test:modelscope": "node pipeline/test-modelscope.js && node --test pipeline/test-modelscope-retries.js",
     "test:aqua": "node pipeline/test-aqua-image-responses.js && node pipeline/test-aqua-storyboard.js && node pipeline/test-vercel-image-batches.js",

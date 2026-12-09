@@ -13,6 +13,7 @@ const flamaEndpoint='https://ai.tryflama.com/v1/interactions';
 let flamaSubmits=0;const flamaPolls=new Map();
 let rejectClipHosting=false;
 let rejectImageHosting=false;
+let trey6Handler=null;
 let root,handler,server,base,alice,bob,video,jobId;const messages=[],external=[],hosted=new Map();const nativeFetch=global.fetch;
 const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a3XcAAAAASUVORK5CYII=','base64');
 const body={requestKey:'offline-worker-key-1234',source:'sjinn',title:'Closed laptop test',model:'wan3.0-video-prime',imageModel:'aqua:qwen-image-3.0-pro',ratio:'16:9',resolution:'720P',duration:5,chained:true,scenes:[{imagePrompt:'A landscape',videoPrompt:'Camera moves slowly'}]};
@@ -22,9 +23,9 @@ async function signup(email){return (await request('/api/auth/signup',null,{meth
 before(async()=>{
  root=await fs.mkdtemp(path.join(os.tmpdir(),'studio-worker-'));process.env.STORYBOARD_DATA_DIR=root;delete process.env.VERCEL;delete process.env.DATABASE_URL;
   process.env.SESSION_SECRET='offline-studio-worker-secret';process.env.AQUA_API_KEY='offline-key';process.env.NOVITA_API_KEY='offline-key';process.env.NOVITA_BASE_URL='https://novita.test';process.env.PAXSENIX_API_KEY='offline-key';
-  process.env.MEDIAIO_API_TOKEN='offline-mediaio-token';process.env.MEDIAIO_CLIENT_SN='offline-client-sn';process.env.MEDIAIO_MCP_TOKEN='offline-oauth-token';
    process.env.FLAMA_API_KEY='offline-flama-key';
    process.env.GIZ_API_KEY='offline-giz-key';
+  process.env.MEDIAIO_TOKEN='offline-mediaio-token';process.env.MEDIAIO_CLIENT_SN='offline-client-sn';process.env.MEDIAIO_MCP_TOKEN='offline-oauth-token';
  const ffmpeg=require('ffmpeg-static');const mp4=path.join(root,'fixture.mp4');execFileSync(ffmpeg,['-y','-f','lavfi','-i','color=c=blue:s=64x64:d=0.4','-c:v','libx264','-pix_fmt','yuv420p',mp4],{stdio:'ignore'});video=await fs.readFile(mp4);
  require('../web/studio-queue').publish=async(m,delay)=>{messages.push({m,delay});};
  handler=require('../web/server');await listen();alice=await signup('alice@worker.test');bob=await signup('bob@worker.test');assert.ok(alice.token&&bob.token);
@@ -32,8 +33,8 @@ before(async()=>{
     const u=String(url);external.push({url:u,method:options.method,body:typeof options.body==='string'?options.body:undefined});
     if(u==='https://www.giz.ai/api/tools/model.run')return Response.json({id:'saved-giz-video'},{status:201});
     if(u==='https://www.giz.ai/api/tools/job.get')return Response.json({status:'completed',result:{output:'https://fixture.test/video.mp4'}});
-    if(u==='https://api.trey6.dev/v1/submit')return Response.json({taskId:'trey6-h3-fixture'});
-    if(u==='https://api.trey6.dev/v1/status/trey6-h3-fixture')return Response.json({status:'succeeded',url:'https://fixture.test/video.mp4'});
+    if(u==='https://api.trey6.dev/v1/submit')return trey6Handler?trey6Handler('submit',JSON.parse(options.body)):Response.json({taskId:'trey6-h3-fixture'});
+    if(u.startsWith('https://api.trey6.dev/v1/status/'))return trey6Handler?trey6Handler('status',u.split('/').at(-1)):Response.json({status:'succeeded',url:'https://fixture.test/video.mp4'});
     if(rejectImageHosting&&(u==='https://catbox.moe/user/api.php'||u==='https://uguu.se/upload')){
       const file=options.body.get('fileToUpload')||options.body.get('files[]');
       if(file?.type.startsWith('image/'))return new Response('image host unavailable',{status:503});
@@ -315,4 +316,60 @@ test('recovering Storyboard Combine fits saved narration without extending the s
  let rounds=0;while(messages.length){await handler.processStudioJob(messages.shift().m);assert.ok(++rounds<5);}
  const saved=await handler.__internal.studioJobs.get(alice.user,job.id);assert.equal(saved.status,'completed',JSON.stringify(saved));const result=await request(saved.result.url,alice);assert.equal(result.status,200);const final=path.join(root,'duration-proof.mp4');await fs.writeFile(final,Buffer.from(await result.arrayBuffer()));
  const probe=require('node:child_process').spawnSync(ffmpeg,['-i',final,'-f','null','-'],{encoding:'utf8'});assert.equal(probe.status,0);assert.match(probe.stderr,/Audio: aac/);assert.match(probe.stderr,/1024x768/);const duration=/Duration: (\d+):(\d+):([\d.]+)/.exec(probe.stderr);assert.ok(duration);const seconds=Number(duration[1])*3600+Number(duration[2])*60+Number(duration[3]);assert.ok(seconds<0.8,'the 0.4s clip was not stretched to the 1.2s narration: '+seconds);
+});
+
+test('Storyboard character portraits and scene images route cleanly through Giz MiniMax H3-Image',async()=>{
+ const offset=external.length;
+ const refs=await request('/api/studio-jobs',alice,{method:'POST',body:JSON.stringify({kind:'storyboard',mode:'references',requestKey:'giz-h3-img-refs-12345',imageModel:'giz:h3-image',style:'cinematic',ratio:'9:16',characters:[{id:'A',reference_prompt:'Hero portrait'}],framesData:[{frame:1,image_prompt:'Hero stands in rain',characters_present:['A']}]})});
+ assert.equal(refs.status,202);const refJobId=(await refs.json()).job.id;
+ let steps=0;while(messages.length){await handler.processStudioJob(messages.shift().m);assert.ok(++steps<15);}
+ const afterRefs=await handler.__internal.studioJobs.get(alice.user,refJobId);
+ assert.equal(afterRefs.status,'completed',JSON.stringify(afterRefs));
+ const refCharUrl=afterRefs.board.characters[0].reference_image_url;assert.ok(refCharUrl);
+ const imgs=await request('/api/studio-jobs',alice,{method:'POST',body:JSON.stringify({kind:'storyboard',mode:'images',requestKey:'giz-h3-img-scene-1234',imageModel:'giz:h3-image',style:'cinematic',ratio:'9:16',consistency:true,characters:afterRefs.board.characters,framesData:afterRefs.board.frames,giz:{'giz:h3-image':{resolution:4}}})});
+ assert.equal(imgs.status,202);const imgJobId=(await imgs.json()).job.id;
+ steps=0;while(messages.length){await handler.processStudioJob(messages.shift().m);assert.ok(++steps<15);}
+ const afterImgs=await handler.__internal.studioJobs.get(alice.user,imgJobId);
+ assert.equal(afterImgs.status,'completed',JSON.stringify(afterImgs));
+ const submits=external.slice(offset).filter(r=>r.url==='https://www.giz.ai/api/tools/model.run').map(r=>JSON.parse(r.body));
+ assert.equal(submits.length,2);
+ assert.equal(submits[0].model,'h3-image');assert.equal(submits[0].input.aspect,'1:1');assert.equal(submits[0].input.size,undefined);
+ assert.equal(submits[1].model,'h3-image');assert.equal(submits[1].input.aspect,'9:16');assert.equal(submits[1].input.resolution,4);assert.deepEqual(submits[1].input.referenceImages,[refCharUrl]);
+});
+
+test('Trey6 refunded 9403 failure refines the prompt and completes Storyboard and SJinn films without losing earlier scenes',async t=>{
+ const old=process.env.TREY6_API_KEY;process.env.TREY6_API_KEY='fixture-key';
+ t.after(()=>{trey6Handler=null;if(old===undefined)delete process.env.TREY6_API_KEY;else process.env.TREY6_API_KEY=old;});
+ const img='https://fixture.test/trey6-9403.png';
+ hosted.set(img,execFileSync(require('ffmpeg-static'),['-v','error','-i',path.join(root,'fixture.mp4'),'-frames:v','1','-c:v','png','-f','image2pipe','pipe:1']));
+ for(const kind of ['storyboard','sjinn']){
+  const submitted=[];let seq=0;
+  trey6Handler=(op,payload)=>{
+   if(op==='submit'){submitted.push(payload);return Response.json({taskId:'t9403_'+(++seq)});}
+   if(payload==='t9403_2')return Response.json({status:'failed',error:'Generation failed: System error (code 9403)',refunded:true});
+   return Response.json({status:'succeeded',url:'https://fixture.test/video.mp4'});
+  };
+  const payload=kind==='storyboard'
+   ? {kind:'storyboard',mode:'videos',requestKey:'trey6-9403-sb-123456',videoModel:'trey6:minimax-h3',clipDuration:15,resolution:'2K',ratio:'9:16',chainContinuity:true,framesData:[{frame:1,duration_sec:15,animation_prompt:'Hero walks down a sunlit alley',generated_image_url:img},{frame:2,duration_sec:15,animation_prompt:'Hero fights through the crowd and grabs the artifact',generated_image_url:img}]}
+   : {kind:'film',source:'sjinn',requestKey:'trey6-9403-sj-123456',model:'trey6:minimax-h3',duration:15,resolution:'2K',ratio:'9:16',chained:true,scenes:[{imageUrl:img,videoPrompt:'Hero walks down a sunlit alley'},{imageUrl:img,videoPrompt:'Hero fights through the crowd and grabs the artifact'}]};
+  const start=await request('/api/studio-jobs',alice,{method:'POST',body:JSON.stringify(payload)});assert.equal(start.status,202);
+  const {job}=await start.json();
+  let steps=0;while(messages.length){await handler.processStudioJob(messages.shift().m);assert.ok(++steps<20);}
+  const saved=await handler.__internal.studioJobs.get(alice.user,job.id);
+  assert.equal(saved.status,'completed',JSON.stringify(saved));
+  assert.equal(submitted.length,3,'scene 1 once + scene 2 failed once + scene 2 refined retry');
+  assert.match(submitted[1].prompt,/Hero fights through the crowd and grabs the artifact/);
+  assert.notEqual(submitted[2].prompt,submitted[1].prompt);
+  assert.doesNotMatch(submitted[2].prompt,/\bfights\b|\bgrabs\b/i);
+  assert.deepEqual(hosted.get(submitted[2].start_frame),hosted.get(submitted[1].start_frame));
+  assert.equal(submitted[2].duration,15);assert.equal(submitted[2].resolution,'2K');assert.equal(submitted[2].aspect_ratio,'9:16');
+ }
+ // Non-refunded 9403 must stop without submitting a second paid job.
+ const blocked=[];
+ trey6Handler=(op)=>{if(op==='submit'){blocked.push(1);return Response.json({taskId:'t9403_nr'});}return Response.json({status:'failed',error:'Generation failed: System error (code 9403)',refunded:false});};
+ const failRes=await request('/api/studio-jobs',alice,{method:'POST',body:JSON.stringify({kind:'film',source:'flashloop',requestKey:'trey6-9403-nr-123456',model:'trey6:minimax-h3',duration:15,resolution:'2K',ratio:'9:16',scenes:[{imageUrl:img,videoPrompt:'Hero walks calmly'}]})});
+ assert.equal(failRes.status,202);const failJob=(await failRes.json()).job;
+ let steps=0;while(messages.length){await handler.processStudioJob(messages.shift().m);assert.ok(++steps<10);}
+ const failedSaved=await handler.__internal.studioJobs.get(alice.user,failJob.id);
+ assert.equal(failedSaved.status,'failed');assert.equal(blocked.length,1);assert.match(failedSaved.error,/No retry was submitted/);
 });

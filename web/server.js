@@ -1,5 +1,4 @@
-const { referenceUrls: flashloopReferenceUrls, providerReference } = require('./flashloop-refs');
-﻿// Storyboard Studio — zero-dependency Node server (Node 18+; built for v24)
+// Storyboard Studio — zero-dependency Node server (Node 18+; built for v24)
 // Run:  node web/server.js   →  http://localhost:5173
 const http = require('http');
 const fs = require('fs');
@@ -9,13 +8,21 @@ const crypto = require('crypto');
 const { execFile } = require('child_process');
 const { URL } = require('url');
 const { createVault } = require('./vault');
+const { referenceUrls: flashloopReferenceUrls, providerReference } = require('./flashloop-refs');
 const { MODEL: MODELSCOPE_IMAGE_MODEL, createModelscopeProvider } = require('./modelscope');
 const giz = require('./giz');
 const trey6 = require('./trey6');
 const trey6Provider = trey6.createTrey6();
 const flama = require('./flama-video');
 const mediaio = require('./mediaio-video');
-const mediaioVideo = mediaio.createMediaioVideo({ getToken: () => (process.env.MEDIAIO_API_TOKEN || '').trim(), getClientSn: () => (process.env.MEDIAIO_CLIENT_SN || '').trim(), getUploadToken: () => (process.env.MEDIAIO_MCP_TOKEN || '').trim(), timeout: studioTimeout });
+const { createMediaioOAuth } = require('./mediaio-oauth');
+const mediaioOAuthConfig = () => ({ clientId: (process.env.MEDIAIO_MCP_CLIENT_ID || '').trim(), refreshToken: (process.env.MEDIAIO_MCP_REFRESH_TOKEN || '').trim() });
+const mediaioVideo = mediaio.createMediaioVideo({
+  getToken: () => mediaio.renderToken(process.env), getClientSn: () => (process.env.MEDIAIO_CLIENT_SN || '').trim(),
+  getUploadToken: () => (process.env.MEDIAIO_MCP_TOKEN || '').trim().replace(/^Bearer\s+/i, ''),
+  canRefreshUpload: () => { const { clientId, refreshToken } = mediaioOAuthConfig(); return Boolean(clientId && refreshToken); },
+  refreshUpload: (...args) => refreshMediaioUpload(...args), timeout: studioTimeout
+});
 const { IMAGE_MODEL: FLAMA_IMAGE_MODEL, createFlamaImage, imageMime } = require('./flama-image');
 const getFlamaKey = () => (process.env.FLAMA_API_KEY || process.env.AI_API_KEY || '').trim();
 const flamaVideo = flama.createFlamaVideo({ getKey: getFlamaKey, timeout: studioTimeout });
@@ -3986,6 +3993,15 @@ async function recoverStoryboardAnchor(worker,clipUrl,duration,model){
   return anchor;
 }
 
+async function hostWorkerJpeg(jpeg){
+  if(IS_VERCEL){
+    try{return await trey6Frames.publish(await fsp.readFile(jpeg),{timeout:studioTimeout(10000)});}
+    catch(e){logLine(`Private opening-frame delivery unavailable (${e.message}); trying studio frame storage.`);}
+    return studioFrames.save(await fsp.readFile(jpeg));
+  }
+  return uploadToImageHost(jpeg,logLine,studioTimeout(15000));
+}
+
 // Public URL of a previous scene's final frame (seamless-chain anchor). Re-uploads
 // the local chain PNG when present (fresh, always-accessible URL), else reuses the
 // URL stored on the frame from a previous run.
@@ -4150,6 +4166,7 @@ const OMNI_SOFTENINGS = [
   [/\bdeath\b/gi, 'fall'],
   [/\bdies\b/gi, 'falls'],
   [/\bfight\b/gi, 'clash'],
+  [/\bfights\b/gi, 'clashes'],
   [/\bfighting\b/gi, 'clashing'],
   [/\bfought\b/gi, 'clashed'],
   [/\bbattle\b/gi, 'confrontation'],
@@ -4162,6 +4179,51 @@ const OMNI_SOFTENINGS = [
   [/\bthreatens?\b/gi, 'faces'],
   [/\bthreatening\b/gi, 'facing']
 ];
+function refineTrey6PromptDeterministic(prompt, attempt = 1, maxChars = 7000, previousPrompt = '') {
+  const raw = String(prompt || '').trim();
+  const softened = softenOmniPrompt(raw, 'trey6-retry');
+  const base = softened
+    .replace(/\s*,?\s*(?:with smooth natural motion and steady cinematic lighting|with fluid continuous movement, clear framing, and balanced pacing)\.?$/i, '')
+    .replace(/\[(?:scene|shot|cut|beat)\s*\d*[^\]]*\]/gi, '')
+    .replace(/\s*[;|]+\s*/g, ', ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const suffixes = [
+    'with smooth natural motion and steady cinematic lighting.',
+    'with fluid continuous movement, clear framing, and balanced pacing.'
+  ];
+  const suffix = suffixes[(Math.max(1, Number(attempt) || 1) - 1) % suffixes.length];
+  let candidate = base;
+  if (!candidate || candidate === raw || candidate === previousPrompt) {
+    const stem = (base || raw).replace(/[.!?\s]+$/, '');
+    candidate = `${stem}, ${suffix}`;
+  }
+  if (candidate === previousPrompt) candidate = `Smooth cinematic shot: ${candidate}`;
+  return Array.from(candidate).slice(0, maxChars).join('');
+}
+
+async function refineTrey6VideoPrompt(prompt, attempt = 1, reason = '', model = 'trey6:minimax-h3', previousPrompt = '') {
+  const m = trey6.meta(model);
+  const maxChars = m?.promptLimit || 7000;
+  const baseline = String(prompt || '').trim();
+  const prev = String(previousPrompt || '').trim() || baseline;
+  if (LOGFARE_API_KEY) {
+    try {
+      const system = `You are an AI video prompt refiner. A ${model} render failed (${String(reason || 'provider system error').slice(0, 120)}) and was refunded. Slightly refine the prompt so the exact same scene, subject, setting, camera movement, and mood remain intact, while simplifying dense phrasing and softening any abrupt or sensitive action wording. Output ONLY the refined prompt in 1 to 3 clear sentences under ${Math.min(maxChars, 1500)} characters.`;
+      const user = `Original prompt:\n${baseline}${prev !== baseline ? `\n\nPrevious failed phrasing to vary:\n${prev}` : ''}`;
+      const raw = await chatCompletion('logfare:auto', [
+        { role: 'system', content: system },
+        { role: 'user', content: user }
+      ], 600, 0.7, { timeoutMs: 12000 });
+      const cleaned = Array.from(String(raw || '').replace(/^["'`]+|["'`]+$/g, '').replace(/\s+/g, ' ').trim()).slice(0, maxChars).join('');
+      if (cleaned.length >= 15 && cleaned !== baseline && cleaned !== prev) return cleaned;
+    } catch (e) {
+      logLine(`Trey6 prompt LLM refinement skipped (${e.message}); using local prompt refinement.`);
+    }
+  }
+  return refineTrey6PromptDeterministic(baseline, attempt, maxChars, prev);
+}
+
 function softenOmniPrompt(prompt, logLabel = 'omni-flash') {
   if (!prompt) return prompt;
   let out = String(prompt);
@@ -5404,7 +5466,7 @@ const SESSION_SECRET = process.env.SESSION_SECRET
   || process.env.DATABASE_URL
   || 'storyboard-local-session-secret';
 const trey6Frames=require('./trey6-frames').createTrey6Frames({
-  secret:process.env.SESSION_SECRET||process.env.TREY6_API_KEY?.trim(),
+  secret:process.env.SESSION_SECRET||process.env.TREY6_API_KEY?.trim()||(SESSION_SECRET!=='storyboard-local-session-secret'?SESSION_SECRET:undefined),
   origin:process.env.TREY6_MEDIA_ORIGIN||(process.env.VERCEL_PROJECT_PRODUCTION_URL&&`https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`)
 });
 const USERS_FILE = path.join(storyPath('storyboard'), 'users.json');
@@ -5417,6 +5479,10 @@ const SESSIONS_FILE = path.join(storyPath('storyboard'), 'sessions.json');
 let authPool = null;      // pg.Pool when DATABASE_URL present
 let authMode = 'file';    // 'pg' | 'file'
 let authInitPromise = null;
+const refreshMediaioUpload = createMediaioOAuth({
+  getConfig: mediaioOAuthConfig, getDb: async () => { await initAuthStore(); return authPool; },
+  file: IS_VERCEL ? null : path.join(ROOT, 'studio-jobs', 'mediaio-oauth.enc')
+});
 
 async function initAuthStore() {
   if (authInitPromise) return authInitPromise;
@@ -6084,7 +6150,7 @@ const routeRequest = async (req, res) => {
       if(!m)return sendJson(res,400,{error:'Unsupported Giz model.'});
       if(!body.pollTask){
         const params={...(body.params||{})};if(body.applyVisualStyle&&params.prompt){if(params.references?.length)params.prompt='Preserve the exact faces, hair, skin tone and wardrobe from all reference portraits. '+params.prompt;params.prompt=capProviderImagePrompt(applyStyle(params.prompt,body.style));}
-        const settings={...(body.giz?.[m.id]||{})};if(body.referencePortrait)settings.size='1024x1024';
+        const settings={...(body.giz?.[m.id]||{})};if(body.referencePortrait){if(m.input.properties.size)settings.size='1024x1024';else if(m.input.properties.aspect)settings.aspect='1:1';}
         giz.shape(m.id,params,settings);
         if(!await requireCredits(req,res,m.kind==='image'?CREDIT_COSTS.flashloopI2I:m.kind==='video'?CREDIT_COSTS.flashloopVideo:1,'Giz '+m.kind))return;
         const task=await gizProvider.submit(m.id,params,settings);
@@ -7933,16 +7999,7 @@ RULES:
              const filter=`showinfo,setsar=1,scale=${w}:${h}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2,setsar=1`;
              const stderr=await new Promise((resolve,reject)=>execFile(ffmpegBin(),['-y','-i',source,'-vf',filter,'-frames:v','1','-q:v','2',jpeg],{timeout:studioTimeout(25000)},(e,stdout,stderr)=>e?reject(Error('The saved opening frame could not be decoded and normalized.')):resolve(stderr)));
              try{
-               let hosted;
-               if(IS_VERCEL){
-                 try{
-                   const signed=await trey6Frames.save(await fsp.readFile(jpeg));
-                   const check=await fetch(signed,{method:'HEAD',redirect:'error',signal:AbortSignal.timeout(studioTimeout(10000))});
-                   if(!check.ok||!check.headers.get('content-type')?.startsWith('image/jpeg'))throw Error('The signed opening-frame route is not accessible.');
-                   hosted=signed;
-                 }catch(e){logLine(`Trey6 scene ${sceneN}: private opening-frame hosting unavailable (${e.message}); trying image hosts.`);}
-               }
-               hosted||=IS_VERCEL ? await studioFrames.save(await fsp.readFile(jpeg)) : await uploadToImageHost(jpeg,logLine,studioTimeout(15000));
+               const hosted=await hostWorkerJpeg(jpeg);
                if(!/^https:\/\//i.test(hosted))throw Error('Image hosting did not return a usable HTTPS link.');
                treyParams.image=hosted;treyParams.chainAnchor=chainAnchor?hosted:'';
              }catch{
@@ -7954,8 +8011,8 @@ RULES:
            }catch(e){return sendJson(res,502,{error:`Scene ${sceneN}: Could not prepare the saved opening frame for Trey6 MiniMax H3. ${e.message.split('\n')[0].slice(0,180)} No render was submitted.`});}
          }
        }
-      // Credit gate on the SUBMIT only — polling the same job must not charge twice.
-      if (!pollTaskId && !(await requireCredits(req, res, CREDIT_COSTS.flashloopVideo, 'flashloop video'))) return;
+      // Credit gate on the SUBMIT only — polling or retrying a refunded Trey6 task must not charge twice.
+      if (!pollTaskId && !(worker && body.refundedRetry === true) && !(await requireCredits(req, res, CREDIT_COSTS.flashloopVideo, 'flashloop video'))) return;
       return (async () => {
         try {
           fs.mkdirSync(flashVideoDir, { recursive: true });
@@ -8004,7 +8061,9 @@ RULES:
                const status = await pollStudioTask(pollTaskId);
                if(status.failed&&String(pollTaskId).startsWith(trey6.PREFIX)){
                  const v=trey6.videoSettings(MODEL,treyParams);
-                 return sendJson(res,502,{error:`Scene ${sceneN}: ${status.error} (${MODEL}, ${v.resolution}, ${v.ratio}, ${v.duration}s; task ${pollTaskId.slice(trey6.PREFIX.length)}). Saved assets were retained. No retry was submitted.`});
+                 const retries=Number(body.promptRetryAttempt)||0;
+                 const retryNote=retries>0?` after ${retries} refined-prompt ${retries===1?'retry':'retries'}`:'';
+                 return sendJson(res,502,{error:`Scene ${sceneN}: ${status.error} (${MODEL}, ${v.resolution}, ${v.ratio}, ${v.duration}s; task ${pollTaskId.slice(trey6.PREFIX.length)}${retryNote}). Saved assets were retained. No retry was submitted.`,trey6Failed:true,refunded:status.refunded===true,providerError:status.providerError||''});
                }
                if (status.failed) return sendJson(res,502,{error:status.error||'Provider render failed'});
               if (!status.url) return sendJson(res,202,{ok:true,pending:true,task:pollTaskId});
@@ -8019,8 +8078,14 @@ RULES:
               return sendJson(res,202,{ok:true,pending:true,task,model:MODEL,scene:sceneN});
              }
              if(trey6.is(MODEL,'video')){
+               let refinedPrompt='';
+               if(worker&&Number(body.promptRetryAttempt)>0){
+                 refinedPrompt=await refineTrey6VideoPrompt(treyParams.prompt,Number(body.promptRetryAttempt),body.previousVideoError||'',MODEL,body.previousVideoPrompt||'');
+                 treyParams.prompt=refinedPrompt;
+                 logLine(`Trey6 scene ${sceneN}: retrying refunded task with refined prompt (retry ${Number(body.promptRetryAttempt)})…`);
+               }
                const task=await trey6Provider.submit(MODEL,treyParams);
-               return sendJson(res,202,{ok:true,pending:true,task,model:MODEL,scene:sceneN});
+               return sendJson(res,202,{ok:true,pending:true,task,model:MODEL,scene:sceneN,...(refinedPrompt?{refinedPrompt}:{})});
              }
             // ---- phase 1: submit (and, off-Vercel, wait as before) ----
             // Anchor: chainAnchor (seamless chain) > imageUrl (scene's first frame).
@@ -9093,7 +9158,7 @@ async function executeStudioStep(job, route, body) {
     return await new Promise((resolve,reject)=>{
       const headers={};
       const res={statusCode:200,headersSent:false,setHeader(k,v){headers[k]=v;},getHeader(k){return headers[k];},writeHead(code,h){this.statusCode=code;this.headersSent=true;Object.assign(headers,h);},end(text){
-        try { const data=JSON.parse(String(text)); if(this.statusCode>=400 && !data.pending) reject(Object.assign(new Error(data.error||'Studio step HTTP '+this.statusCode),{statusCode:this.statusCode,retryable:data.retryable===true})); else resolve(data); } catch(e){reject(e);}
+        try { const data=JSON.parse(String(text)); if(this.statusCode>=400 && !data.pending) reject(Object.assign(new Error(data.error||'Studio step HTTP '+this.statusCode),{statusCode:this.statusCode,retryable:data.retryable===true,trey6Failed:data.trey6Failed===true,refunded:data.refunded===true,providerError:data.providerError||''})); else resolve(data); } catch(e){reject(e);}
       }};
       Promise.resolve(studioExecutionContext.run({deadline:Date.now()+255000},()=>requestHandler(req,res))).catch(reject);
     });

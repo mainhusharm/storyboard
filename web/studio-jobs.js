@@ -219,7 +219,7 @@ function createStudioJobs({ store, publish, execute, pollImage, now = Date.now, 
       }
       else if (op.kind==='video' || op.kind==='video-poll') {
         const requiresChain=input.chained && op.i>0;
-        result = await execute(claimed, '/api/flashloop/generate-video', {...base,scene:op.i+1,prompt:input.scenes[op.i].videoPrompt,imageUrl:requiresChain?'':scene.image,chainAnchor:op.anchor,requiresChain,previousClip:requiresChain?claimed.scenes[op.i-1].clip:'',previousDuration:input.duration,pollTask:scene.task||'',referenceImages:input.referenceImages});
+        result = await execute(claimed, '/api/flashloop/generate-video', {...base,scene:op.i+1,prompt:input.scenes[op.i].videoPrompt,imageUrl:requiresChain?'':scene.image,chainAnchor:op.anchor,requiresChain,previousClip:requiresChain?claimed.scenes[op.i-1].clip:'',previousDuration:input.duration,pollTask:scene.task||'',referenceImages:input.referenceImages,promptRetryAttempt:scene.videoPromptRetries||0,previousVideoError:scene.lastVideoError||'',previousVideoPrompt:scene.lastVideoPrompt||'',refundedRetry:!!scene.retryRefunded});
       }
       else if (op.kind==='normalize') result = await execute(claimed, '/api/flashloop/combine', {...base,scenes:[op.i+1],clipUrls:[scene.clip],normalizeOnly:true});
       else result = await execute(claimed, '/api/flashloop/combine', {...base,scenes:claimed.scenes.map((_,i)=>i+1),clipUrls:claimed.scenes.map(s=>s.normalized),preNormalized:true,musicUrl:claimed.music||input.musicUrl,narrationUrl:claimed.voice});
@@ -235,6 +235,18 @@ function createStudioJobs({ store, publish, execute, pollImage, now = Date.now, 
         if(op.kind==='normalize'&&error.retryable===true){
           const s=j.scenes[op.i];s.prepareRetries=(s.prepareRetries||0)+1;
           if(s.prepareRetries<=2){note(j,'Prepared clip storage failed; retrying preparation from the saved scene. No images or videos will be regenerated.');return;}
+        }
+        if(op.kind==='video-poll'&&error.trey6Failed===true&&error.refunded===true){
+          const s=j.scenes[op.i];
+          s.videoPromptRetries=(s.videoPromptRetries||0)+1;
+          if(s.videoPromptRetries<=2){
+            s.task='';
+            s.stage='queued';
+            s.retryRefunded=true;
+            s.lastVideoError=String(error.providerError||error.message||'').slice(0,300);
+            note(j,`Scene ${op.i+1}: Trey6 refunded the failed render; refining prompt and retrying (${s.videoPromptRetries}/2)…`);
+            return;
+          }
         }
         j.status='failed'; j.error=String(error.message||error); note(j,j.error); return;
       }
@@ -259,8 +271,8 @@ function createStudioJobs({ store, publish, execute, pollImage, now = Date.now, 
       } else if(op.kind==='chain-anchor'){
         s.chain=result.chain_image_url;
       } else if (op.kind==='video' || op.kind==='video-poll') {
-        if (result.pending && result.task) { s.task=result.task; s.stage='video-rendering'; }
-        else if (result.clip_url) { s.clip=result.clip_url; s.chain=result.chain_image_url||''; s.task=''; s.stage='video-ready'; }
+        if (result.pending && result.task) { s.task=result.task; s.stage='video-rendering'; s.retryRefunded=false; if(result.refinedPrompt)s.lastVideoPrompt=result.refinedPrompt; }
+        else if (result.clip_url) { s.clip=result.clip_url; s.chain=result.chain_image_url||''; s.task=''; s.retryRefunded=false; s.stage='video-ready'; }
         else { j.status='failed'; j.error='The scene was not hosted durably. Completed provider output is retained; do not resubmit it automatically.'; }
       } else if (op.kind==='normalize') {
         if (result.clip_url) { s.normalized=result.clip_url; s.stage='ready'; }
@@ -272,7 +284,8 @@ function createStudioJobs({ store, publish, execute, pollImage, now = Date.now, 
       }
       if (j.error) note(j,j.error);
     });
-    await schedule(saved,error?.retryable&&op.kind==='normalize'&&saved?.status!=='failed'?20:result?.pending ? 20 : 0);
+    const treyRetry=saved?.status!=='failed'&&op.kind==='video-poll'&&error?.trey6Failed===true&&error?.refunded===true;
+    await schedule(saved,error?.retryable&&op.kind==='normalize'&&saved?.status!=='failed'?20:treyRetry?10:result?.pending ? 20 : 0);
   }
   return {
     process, store,

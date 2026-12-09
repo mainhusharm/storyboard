@@ -5,7 +5,7 @@ const giz=require('../web/giz');
 const image='giz:krea-2',video='giz:minimax-h3-turbo',speech='giz:omnivoice',music='giz:acestep';
 function fixture(respond){const calls=[];return {calls,provider:giz.createGizProvider({getKey:()=> 'mock-secret',fetchImpl:async(url,options)=>{const call={url,body:JSON.parse(options.body)};calls.push(call);assert.equal(options.headers.Authorization,'Bearer mock-secret');assert.equal(options.redirect,'error');return respond?respond(call,calls.length):Response.json({id:'original-job'},{status:201});}})};}
 test('all supported IDs are discoverable and advanced values are validated',()=>{
- assert.deepEqual(giz.models.map(m=>m.id),[video,'giz:ltx2-5-distilled',image,'giz:gpt-image-2-lite','giz:omnivoice','giz:inworld-tts-1-5-mini','giz:xai-tts','giz:tts-1','giz:gateway/heygen:voice@1.0','giz:acestep','giz:stable-audio','giz:minimax-music','giz:gpt-image','giz:gpt-image-2-5-flare','giz:gpt-image-2-5-sunburst','giz:flux3-klein','giz:z-image-turbo']);
+ assert.deepEqual(giz.models.map(m=>m.id),[video,'giz:ltx2-5-distilled',image,'giz:gpt-image-2-lite','giz:omnivoice','giz:inworld-tts-1-5-mini','giz:xai-tts','giz:tts-1','giz:gateway/heygen:voice@1.0','giz:acestep','giz:stable-audio','giz:minimax-music','giz:gpt-image','giz:gpt-image-2-5-flare','giz:gpt-image-2-5-sunburst','giz:flux3-klein','giz:z-image-turbo','giz:h3-image']);
  assert.deepEqual(giz.options({'giz:tts-1':{}}),{'giz:tts-1':{}});
  assert.throws(()=>giz.options({'giz:tts-1':{voice:'baritone'}}),/Unsupported/);
  assert.throws(()=>giz.shape('giz:tts-1',{}),/text/);
@@ -23,6 +23,15 @@ test('GPT 2.5 aliases send the verified gpt-image variant without resubmitting',
   await provider.submit('giz:gpt-image-2-5-'+variant,{prompt:'Portrait',references:['https://x/ref.png']});
   const call=calls.at(-1);assert.match(call.url,/model.run$/);assert.equal(call.body.model,'gpt-image');assert.equal(call.body.input.variant,variant);assert.deepEqual(call.body.input.image,['https://x/ref.png']);
  }
+});
+test('MiniMax H3-Image uses verified aspect, resolution and up to 16 referenceImages on model.run',async()=>{
+ const {provider,calls}=fixture();
+ const refs=Array.from({length:6},(_,i)=>'https://x/ref-'+i+'.png');
+ await provider.submit('giz:h3-image',{prompt:'Group portrait',ratio:'9:16',references:refs},{resolution:4,outputFormat:'png'});
+ assert.match(calls[0].url,/model\.run$/);
+ assert.deepEqual(calls[0].body,{model:'h3-image',input:{prompt:'Group portrait',aspect:'9:16',resolution:4,outputFormat:'png',referenceImages:refs}});
+ assert.deepEqual(giz.shape('giz:h3-image',{prompt:'Portrait',ratio:'1:1'}),{prompt:'Portrait',aspect:'1:1'});
+ assert.throws(()=>giz.shape('giz:h3-image',{prompt:'Too many',references:Array.from({length:17},(_,i)=>'https://x/'+i+'.png')}),/up to 16 references/);
 });
 test('basic image and video use exact generate tool contracts with selected IDs and references',async()=>{
  const {provider,calls}=fixture();

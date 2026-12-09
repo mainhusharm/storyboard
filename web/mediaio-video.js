@@ -11,26 +11,31 @@ const RESOLUTION = '768P';
 const RATIOS = ['16:9', '9:16'];
 const ratioFor = (ratio, fallback = '16:9') => RATIOS.includes(ratio) ? ratio : ratio === '3:4' ? '9:16' : fallback;
 const validId = id => /^[A-Za-z0-9_:-]{1,256}$/.test(id);
+const renderToken = env => (env.MEDIAIO_TOKEN || '').trim() || (env.MEDIAIO_API_TOKEN || '').trim();
 
-function createMediaioVideo({ getToken, getClientSn, getUploadToken, timeout = ms => ms, fetcher = (...args) => fetch(...args) }) {
+function createMediaioVideo({ getToken, getClientSn, getUploadToken, canRefreshUpload = () => false, refreshUpload, timeout = ms => ms, fetcher = (...args) => fetch(...args) }) {
   function config() {
     const token = getToken(), clientSn = getClientSn();
-    if (!token || !clientSn) throw Object.assign(new Error('Set MEDIAIO_API_TOKEN and MEDIAIO_CLIENT_SN to use Media.io MiniMax H3.'), { statusCode: 503 });
+    if (!token || !clientSn) throw Object.assign(new Error('Set MEDIAIO_TOKEN (or MEDIAIO_API_TOKEN) and MEDIAIO_CLIENT_SN to use Media.io MiniMax H3.'), { statusCode: 503 });
     return { token, clientSn };
   }
 
   function requireConfig() {
     config();
-    if (!getUploadToken()) throw Object.assign(new Error('Set MEDIAIO_MCP_TOKEN to a Media.io MCP OAuth token for scene image uploads.'), { statusCode: 503 });
+    if (!getUploadToken() && !canRefreshUpload()) throw Object.assign(new Error('Run npm run mediaio:connect and configure Media.io MCP credentials for scene image uploads.'), { statusCode: 503 });
   }
 
-  async function upload(image) {
+  async function upload(image, token, retried = false) {
     const mime = imageMime(image);
     if (!mime || image.length > 8 * 1024 * 1024) throw new Error('Media.io needs a PNG, JPEG, or WebP scene image of at most 8 MB.');
-    const headers = { Authorization: `Bearer ${getUploadToken()}`, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' };
+    const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' };
     async function call(method, params, id) {
       const response = await fetcher('https://mcp.media.io/mcp', { method: 'POST', headers, redirect: 'error', signal: AbortSignal.timeout(timeout(30000)), body: JSON.stringify({ jsonrpc: '2.0', ...(id ? { id } : {}), method, ...(params ? { params } : {}) }) });
-      if (!response.ok) throw new Error(`Media.io upload service ${method} failed (HTTP ${response.status}). Check the MCP OAuth token and drive access.`);
+      if (response.status === 401) {
+        await response.body?.cancel().catch(() => {});
+        throw Object.assign(new Error('Media.io OAuth upload access was rejected (HTTP 401). Reconnect with npm run mediaio:connect. No video was submitted.'), { uploadAuth: true });
+      }
+      if (!response.ok) throw new Error(`Media.io upload service ${params?.name || method} failed (HTTP ${response.status}). No video was submitted.`);
       if (!id) return;
       const isSse = /text\/event-stream/i.test(response.headers.get('content-type') || '');
       let rpc;
@@ -54,7 +59,12 @@ function createMediaioVideo({ getToken, getClientSn, getUploadToken, timeout = m
       if (!rpc?.result || rpc.error || rpc.result.isError) throw new Error(`Media.io upload service ${params?.name || method} failed${/^[A-Z_]{1,60}$/.test(toolError || '') ? ` (${toolError})` : ''}.`);
       return { data: rpc.result.structuredContent || rpc.result, response };
     }
-    const initialized = await call('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'storyboard-studio', version: '1.0.0' } }, 1);
+    let initialized;
+    try { initialized = await call('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'storyboard-studio', version: '1.0.0' } }, 1); }
+    catch (error) {
+      if (error.uploadAuth && !retried && canRefreshUpload()) return upload(image, await refreshUpload(token), true);
+      throw error;
+    }
     const session = initialized.response.headers.get('mcp-session-id');
     if (session) headers['Mcp-Session-Id'] = session;
     if (/^\d{4}-\d{2}-\d{2}$/.test(initialized.data.protocolVersion || '')) headers['MCP-Protocol-Version'] = initialized.data.protocolVersion;
@@ -104,7 +114,7 @@ function createMediaioVideo({ getToken, getClientSn, getUploadToken, timeout = m
     async submit({ prompt, image }) {
       requireConfig();
       let fileId;
-      try { fileId = await upload(image); }
+      try { fileId = await upload(image, canRefreshUpload() ? await refreshUpload() : getUploadToken()); }
       catch (e) { if (e instanceof TypeError || e instanceof SyntaxError || e.name === 'TimeoutError') throw new Error('Media.io scene image upload was interrupted. No video was submitted.'); throw e; }
       const data = await request('/v1/mcp/ai/create', {
         uni_fun_code: 'image2video_minimax_h3_switch',
@@ -129,9 +139,13 @@ function createMediaioVideo({ getToken, getClientSn, getUploadToken, timeout = m
         const detail = /^[a-z0-9_]{1,40}$/.test(status) ? ` (${status})` : '';
         throw new Error(`Media.io video did not complete${detail}. No render was resubmitted.`);
       }
-      const files = item.result || item.outputs || [];
-      for (const file of Array.isArray(files) ? files : files.files || files.list || []) {
-        const url = [file?.file_url, file?.file_link, file?.url].find(value => typeof value === 'string' && /^https:\/\//i.test(value));
+      let files = item.result || item.outputs || [];
+      if (typeof files === 'string') {
+        try { files = JSON.parse(files); } catch { files = null; }
+      }
+      const output = files?.data?.after ?? files?.after ?? files?.files ?? files?.list ?? files;
+      for (const file of Array.isArray(output) ? output : [output]) {
+        const url = [file?.file_url, file?.file_link, file?.url, file?.val, file?.preview_url, file?.preview].find(value => typeof value === 'string' && /^https:\/\//i.test(value));
         if (url && (!file.mime_type || /^video\//i.test(file.mime_type))) return { url };
       }
       throw new Error('Media.io completed without a downloadable video. No render was resubmitted.');
@@ -139,4 +153,4 @@ function createMediaioVideo({ getToken, getClientSn, getUploadToken, timeout = m
   };
 }
 
-module.exports = { VIDEO_MODEL, TASK_PREFIX, DURATION, RESOLUTION, ratioFor, createMediaioVideo };
+module.exports = { VIDEO_MODEL, TASK_PREFIX, DURATION, RESOLUTION, ratioFor, renderToken, createMediaioVideo };

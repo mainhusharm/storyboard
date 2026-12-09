@@ -90,7 +90,7 @@ async function execute(j,op,run){
     const requiresChain=I.chained&&op.i>0;
     const chainAnchor=requiresChain?j.scenes[op.i-1].chain:'';
     if(requiresChain&&!s.task&&!chainAnchor)throw Error(`Scene ${f.frame} needs the previous scene's saved video for seamless chaining. No new render was submitted.`);
-    return run(j,'/api/flashloop/generate-video',{...common,model:I.videoModel,scene:f.frame,duration:f.duration_sec,prompt:f.animation_prompt||f.summary||f.image_prompt,imageUrl:chainAnchor?'':s.image,chainAnchor,requiresChain,previousClip:requiresChain?j.scenes[op.i-1].clip:'',previousDuration:requiresChain?B.frames[op.i-1].duration_sec:undefined,pollTask:s.task||'',narration:f.narration,dialogue:f.dialogue});
+    return run(j,'/api/flashloop/generate-video',{...common,model:I.videoModel,scene:f.frame,duration:f.duration_sec,prompt:f.animation_prompt||f.summary||f.image_prompt,imageUrl:chainAnchor?'':s.image,chainAnchor,requiresChain,previousClip:requiresChain?j.scenes[op.i-1].clip:'',previousDuration:requiresChain?B.frames[op.i-1].duration_sec:undefined,pollTask:s.task||'',narration:f.narration,dialogue:f.dialogue,promptRetryAttempt:s.videoPromptRetries||0,previousVideoError:s.lastVideoError||'',previousVideoPrompt:s.lastVideoPrompt||'',refundedRetry:!!s.retryRefunded});
   }
  if(op.kind==='normalize')return run(j,'/api/flashloop/combine',{...common,model:I.videoModel,scenes:[f.frame],clipUrls:[s.clip],normalizeOnly:true,targetDuration:f.duration_sec,narrationUrl:s.voice||'',narrVolume:I.narrVolume,origVolume:I.origVolume});
   return run(j,'/api/flashloop/combine',{...common,model:I.videoModel,scenes:B.frames.map(f=>f.frame),clipUrls:j.scenes.map(s=>s.normalized),preNormalized:true,narrationUrl:I.narrationUrl,musicUrl:j.music||I.musicUrl});
@@ -121,8 +121,8 @@ function apply(j,op,r){
   const result=r.frames?.find(x=>x.frame===f.frame);if(!result?.generated_image_url||result.image_error)throw Error(result?.image_error?.message||'Scene image was not hosted.');Object.assign(f,result);s.image=result.generated_image_url;s.stage='image-ready';
  }else if(op.kind==='narrate'){if(!r.narrationUrl)throw Error('Narration was not hosted.');s.voice=r.narrationUrl;}
  else if(op.kind==='video'||op.kind==='video-poll'){
-  if(r.pending&&r.task){s.task=r.task;s.stage='video-rendering';}
-  else if(r.clip_url){s.clip=r.clip_url;s.chain=r.chain_image_url||'';s.task='';s.stage='video-ready';f.clip_url=s.clip;f.chain_image_url=s.chain;}
+  if(r.pending&&r.task){s.task=r.task;s.stage='video-rendering';s.retryRefunded=false;if(r.refinedPrompt)s.lastVideoPrompt=r.refinedPrompt;}
+  else if(r.clip_url){s.clip=r.clip_url;s.chain=r.chain_image_url||'';s.task='';s.retryRefunded=false;s.stage='video-ready';f.clip_url=s.clip;f.chain_image_url=s.chain;}
   else throw Error('The rendered scene has no saved clip URL.');
  }else if(op.kind==='normalize'){if(!r.clip_url)throw Error('The prepared scene has no saved clip URL.');s.normalized=r.clip_url;s.stage='ready';}
  else{const url=r.vault_url||r.clip_url||r.hosted_url;if(!url)throw Error('Final film has no saved URL.');j.result={...r,url};j.status='completed';}

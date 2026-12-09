@@ -5,8 +5,9 @@ test('Giz model discovery, advanced controls and selections work across all stud
  const server=http.createServer(async(req,res)=>{const p=new URL(req.url,'http://localhost').pathname;if(!p.startsWith('/api/')){try{const file=p==='/storyboard'?'storyboard.html':p==='/flashloop-studio'?'flashloop-studio.html':p==='/generations'?'generations.html':path.basename(p);res.setHeader('Content-Type',file.endsWith('.js')?'application/javascript':'text/html');return res.end(await fs.readFile(path.join(__dirname,'../web/public',file)));}catch{res.statusCode=404;return res.end();}}if(p==='/api/studio-jobs'&&req.method==='POST')posts.push(p);return handler(req,res);});await new Promise(r=>server.listen(0,'127.0.0.1',r));const base='http://127.0.0.1:'+server.address().port;
  const user=await(await fetch(base+'/api/auth/signup',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:'giz@ui.test',name:'Giz UI',password:'offline-password-12345'})})).json();
  const discovered=await(await fetch(base+'/api/models')).json();
- assert.equal(discovered.gizModels.length,17,'nine image/video, five speech and three music models');
+ assert.equal(discovered.gizModels.length,18,'ten image/video, five speech and three music models');
  assert.ok(discovered.image.includes('giz:krea-2'));
+ assert.ok(discovered.image.includes('giz:h3-image'));
  assert.ok(discovered.video.some(m=>m.id==='giz:minimax-h3-turbo'));
  assert.deepEqual(discovered.narrationEngines.filter(m=>m.id.startsWith('giz:')).map(m=>m.id),['giz:omnivoice','giz:inworld-tts-1-5-mini','giz:xai-tts','giz:tts-1','giz:gateway/heygen:voice@1.0']);
  assert.deepEqual(discovered.musicModels.map(m=>m.id),['giz:acestep','giz:stable-audio','giz:minimax-music']);
@@ -93,6 +94,11 @@ test('Giz model discovery, advanced controls and selections work across all stud
    await page.select('#'+video,'trey6:minimax-h3');
    assert.equal(await page.$eval('#mvResolution,#videoResolution',el=>el.value),'768P',route);
   assert.ok(await page.$('#'+image+' option[value="trey6:nano-banana-2"]'),route);
+  assert.ok(await page.$('#'+image+' option[value="giz:h3-image"]'),route);
+  await page.select('#'+image,'giz:h3-image');
+  await page.waitForSelector('[data-giz-field="resolution"]');
+  await page.select('[data-giz-field="resolution"]','4');
+  assert.equal(await page.evaluate(()=>SBGiz.payload().giz['giz:h3-image'].resolution),4,route);
   await page.close();
  }
  assert.equal(posts.length,0,'discovery, edits and reload never submit provider jobs');assert.deepEqual(errors,[]);

@@ -61,3 +61,5 @@ studio-media/
 
 # Private browser task activity
 task-activity/
+.mediaio-oauth.env
+.mediaio-test.env

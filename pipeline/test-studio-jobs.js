@@ -137,3 +137,39 @@ test('three separate stories execute in parallel and cancellation affects only o
  assert.equal((await service.get(owner,jobs[0].id)).status,'cancelled');
  for(const j of jobs.slice(1)){const saved=await service.get(owner,j.id);assert.notEqual(saved.status,'cancelled');assert.equal(saved.scenes[0].imageUrl,'https://fixture.test/'+j.id+'.png');}
 });
+
+test('refunded Trey6 video failures retry up to twice with refined-prompt context, while non-refunded failures stop',async t=>{
+ const videoCalls=[];let pollCount=0;
+ const f=await fixture(t,{execute:async(j,route,b)=>{
+  if(route==='/api/flashloop/generate-video'){
+   videoCalls.push(b);
+   if(!b.pollTask)return {pending:true,task:'trey6:task:t'+videoCalls.length,refinedPrompt:b.promptRetryAttempt?`Refined ${b.promptRetryAttempt}`:''};
+   pollCount++;
+   if(pollCount<=2)throw Object.assign(Error('System error (code 9403)'),{trey6Failed:true,refunded:true,providerError:'System error (code 9403)'});
+   return {clip_url:'https://fixture.test/recovered.mp4',chain_image_url:'https://fixture.test/chain.png'};
+  }
+  return b.normalizeOnly?{clip_url:'https://fixture.test/norm.mp4'}:{vault_url:'/api/vault/final/content'};
+ }});
+ const j=await f.service().start(owner,{kind:'film',source:'sjinn',model:'trey6:minimax-h3',requestKey:'trey6-refund-retry-123',scenes:[{imageUrl:'https://fixture.test/s1.png',videoPrompt:'Hero sprints forward'}]});
+ while(f.messages.length)await f.service().process(f.messages.shift().m);
+ const done=await f.service().get(owner,j.id);
+ assert.equal(done.status,'completed');
+ const submits=videoCalls.filter(c=>!c.pollTask);
+ assert.equal(submits.length,3);
+ assert.deepEqual(submits.map(s=>s.promptRetryAttempt),[0,1,2]);
+ assert.deepEqual(submits.map(s=>s.refundedRetry),[false,true,true]);
+ assert.equal(submits[2].previousVideoPrompt,'Refined 1');
+ // Non-refunded failure never retries.
+ let nonRefundedSubmits=0;
+ const f2=await fixture(t,{execute:async(j,route,b)=>{
+  if(route==='/api/flashloop/generate-video'){
+   if(!b.pollTask){nonRefundedSubmits++;return {pending:true,task:'trey6:task:nr'};}
+   throw Object.assign(Error('System error (code 9403)'),{trey6Failed:true,refunded:false,providerError:'System error (code 9403)'});
+  }
+  return {};
+ }});
+ const j2=await f2.service().start(owner,{kind:'film',source:'flashloop',model:'trey6:minimax-h3',requestKey:'trey6-no-refund-1234',scenes:[{imageUrl:'https://fixture.test/s1.png',videoPrompt:'Hero sprints forward'}]});
+ while(f2.messages.length)await f2.service().process(f2.messages.shift().m);
+ assert.equal((await f2.service().get(owner,j2.id)).status,'failed');
+ assert.equal(nonRefundedSubmits,1);
+});

@@ -76,9 +76,11 @@ function shape(id,{prompt,text,ratio='16:9',duration=8,references=[],image,chain
   if(prompt!==undefined)input.prompt=id==='giz:ltx2-5-distilled'?fitPrompt(prompt,p.prompt.maxLength):prompt;
  if(text!==undefined)input.text=text;
  if(m.kind==='image'){
-  if(input.size===undefined){const target=Number(ratio.split(':')[0])/Number(ratio.split(':')[1]);input.size=p.size.enum.reduce((a,b)=>{const ar=s=>{const [w,h]=s.split('x').map(Number);return w/h;};return Math.abs(ar(b)-target)<Math.abs(ar(a)-target)?b:a;});}
+  if(p.size&&input.size===undefined){const target=Number(ratio.split(':')[0])/Number(ratio.split(':')[1]);input.size=p.size.enum.reduce((a,b)=>{const ar=s=>{const [w,h]=s.split('x').map(Number);return w/h;};return Math.abs(ar(b)-target)<Math.abs(ar(a)-target)?b:a;});}
+  if(p.aspect&&input.aspect===undefined)input.aspect=p.aspect.enum.includes(ratio)?ratio:'auto';
     if(references.length){const key=p.referenceImages?'referenceImages':'image';input[key]=[...new Set([...references,...(input[key]||[])])];if(id==='giz:krea-2'&&(!input.workflow||input.workflow==='create'))input.workflow='edit';}
    if(id==='giz:krea-2'&&input.workflow==='edit'&&input.referenceImages?.length>2)throw fail('KREA edit accepts one or two references. Select GPT Image Lite to preserve more references; none were dropped.');
+   if(p.referenceImages?.maxItems&&input.referenceImages?.length>p.referenceImages.maxItems)throw fail(m.label+' accepts up to '+p.referenceImages.maxItems+' references; none were dropped.');
  }
   if(m.kind==='video'){
    if(id===H3&&references.length)input.subjectReferenceImages=[...new Set([...(input.subjectReferenceImages||[]),...references])];
