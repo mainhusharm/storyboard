@@ -75,9 +75,17 @@ test('Giz model discovery, advanced controls and selections work across all stud
   await page.$$eval('details',els=>els.forEach(e=>{if(e.querySelector('[data-giz-field]'))e.open=true;}));
   const bad=await page.$$eval('[data-giz-field]',els=>els.filter(e=>{const r=e.getBoundingClientRect();return !(r.width>0&&r.width<=390);}).map(e=>e.dataset.gizField+':'+Math.round(e.getBoundingClientRect().width)));
   assert.deepEqual(bad,[]);
-   for(const [model,expected] of Object.entries({'seedance-2.5':['720p','1080p'],'seedance-2.0':['720p','1080p','4k'],'seedance-2.0-mini':['720p'],'minimax-h3':['768P','2K'],'hidream-video-1.1':['720p','1080p','2K','4K'],happyhorse:['720p'],'kling-3-omni':['720p','1080p'],'omni-flash-video':['720p','1080p','4k']})){
+   for(const [model,expected] of Object.entries({'seedance-2.5':['720p','1080p'],'seedance-2.0':['720p','1080p','4k'],'seedance-2.0-mini':['720p'],'minimax-h3':['768P','2K'],'hidream-video-1.1':['720p','1080p','2K','4K'],happyhorse:['720p'],'magi-2':['1080p'],happywan:['720p','1080p'],'kling-3-omni':['720p','1080p'],'omni-flash-video':['720p','1080p','4k']})){
      await page.select('#'+video,'trey6:'+model);
      assert.deepEqual(await page.$$eval('#mvResolution option,#videoResolution option',opts=>opts.map(o=>o.value)),expected,route+' '+model);
+   }
+   await page.select('#'+video,'trey6:magi-2');
+   if(await page.$eval('#mvDuration,#clipDuration',el=>el.tagName)==='SELECT'){
+     assert.ok(await page.$('#mvDuration option[value="30"],#clipDuration option[value="30"]'),route+' magi-2 offers 30s');
+   }
+   await page.select('#'+video,'trey6:happywan');
+   if(await page.$eval('#mvDuration,#clipDuration',el=>el.tagName)==='SELECT'){
+     assert.ok(await page.$('#mvDuration option[value="41"],#clipDuration option[value="41"]'),route+' happywan offers 41s');
    }
    await page.select('#'+video,'trey6:minimax-h3');
    assert.equal(await page.$eval('#mvResolution,#videoResolution',el=>el.value),'768P',route);

@@ -23,9 +23,11 @@ const models=[
  ['minimax-h3','MiniMax H3',range(4,15),6,['768P','2K'],true],
  ['hidream-video-1.1','HiDream Video 1.1',range(5,16),5,['720p','1080p','2K','4K'],true],
  ['happyhorse','Happy Horse',[5],5,['720p'],false],
+ ['magi-2','Magi 2',[4,5,6,8,10,12,15,20,25,30],5,['1080p'],false,10,['16:9','9:16']],
+ ['happywan','HappyWan',[2,6,11,16,21,26,31,36,41],11,['720p','1080p'],false,10,ratios,9999],
  ['kling-3-omni','Kling 3 Omni',range(3,10),5,['720p','1080p'],false,1,['16:9','9:16','1:1']],
  ['omni-flash-video','Omni Flash Video',[4,6,8,10],6,['720p','1080p','4k'],false,7,['16:9','9:16']],
-].map(([model,label,durations,defaultDuration,resolutions,frames,maxRefs=0,aspectRatios=ratios])=>({model,label,kind:'video',durations,defaultDuration,resolutions,frames,maxRefs,ratios:aspectRatios,promptLimit:7000})))
+].map(([model,label,durations,defaultDuration,resolutions,frames,maxRefs=0,aspectRatios=ratios,promptLimit=7000])=>({model,label,kind:'video',durations,defaultDuration,resolutions,frames,maxRefs,ratios:aspectRatios,promptLimit})))
  .map(m=>({...m,id:'trey6:'+m.model,label:m.label+' (Trey6)'}));
 const meta=id=>models.find(m=>m.id===id);
 const is=(id,kind)=>meta(id)?.kind===kind;

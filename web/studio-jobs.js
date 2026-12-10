@@ -128,12 +128,12 @@ function validateInput(body) {
   let story;
   if(kind==='image'&&body.story){
     if(!Array.isArray(body.story.scenes)||!body.story.scenes.length||body.story.scenes.length>60)throw fail('Invalid parent story snapshot.');
-    story={title:text(body.story.title,160),sceneLength:Math.max(1,Math.min(30,Number(body.story.sceneLength)||8)),scenes:body.story.scenes.map(s=>({title:text(s.title,160),imagePrompt:text(s.imagePrompt,24000),videoPrompt:text(s.videoPrompt,24000),imageUrl:media(s.imageUrl)}))};
+    story={title:text(body.story.title,160),sceneLength:Math.max(1,Math.min(45,Number(body.story.sceneLength)||8)),scenes:body.story.scenes.map(s=>({title:text(s.title,160),imagePrompt:text(s.imagePrompt,24000),videoPrompt:text(s.videoPrompt,24000),imageUrl:media(s.imageUrl)}))};
   }
   return { story, kind, scenes, source: body.source === 'sjinn' ? 'sjinn' : 'flashloop', title: text(body.title,160) || 'Finished film', model,
     giz:gizOptions,musicModel:body.musicModel||'',musicUrl:media(body.musicUrl),musicVolume:Math.max(0,Math.min(1,Number(body.musicVolume??0.15))),narrationEngine:body.narrationEngine||'',
     imageModel: text(body.imageModel,100) || 'seedream-5', ratio: treyVideo?.ratio??(isMediaio ? mediaio.ratioFor(body.ratio || '9:16') : isFlama ? flama.ratioFor(body.ratio || '9:16') : ['9:16','16:9','1:1','4:3','3:4'].includes(body.ratio) ? body.ratio : '9:16'),
-    resolution: treyVideo?.resolution??(isMediaio ? mediaio.RESOLUTION : body.resolution === '1080P' || (isFlama && !body.resolution) ? '1080P' : '720P'), duration: treyVideo?.duration??(isMediaio ? mediaio.DURATION : isFlama ? flama.durationFor(body.duration) : gizVideo ? giz.videoDuration(model,body.duration,gizOptions[model]) : Math.max(1,Math.min(30,Number(body.duration)||8))), chained: body.chained !== false,
+    resolution: treyVideo?.resolution??(isMediaio ? mediaio.RESOLUTION : body.resolution === '1080P' || (isFlama && !body.resolution) ? '1080P' : '720P'), duration: treyVideo?.duration??(isMediaio ? mediaio.DURATION : isFlama ? flama.durationFor(body.duration) : gizVideo ? giz.videoDuration(model,body.duration,gizOptions[model]) : Math.max(1,Math.min(45,Number(body.duration)||8))), chained: body.chained !== false,
     refImageUrl: media(body.refImageUrl), referenceImages: (Array.isArray(body.referenceImages) ? body.referenceImages : []).slice(0,10).map(media),
     modelscope: body.modelscope && typeof body.modelscope === 'object' ? copy(body.modelscope) : undefined,
     trendName: text(body.trendName,160), tagline: text(body.tagline,1000), slug:text(body.slug,200), sceneIndex:Math.max(0,Number(body.sceneIndex)||0) };
