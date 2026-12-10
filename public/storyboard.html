@@ -140,6 +140,43 @@
   .final-player video{width:100%;border-radius:8px;background:#000}
   .final-player .meta{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
 
+  /* --- project workspaces & cameo cast --- */
+  .ws-bar{max-width:1920px;margin:0 auto;padding:10px 24px 0;display:flex;flex-direction:column;gap:8px}
+  .ws-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;background:linear-gradient(180deg,var(--panel),var(--bg2));border:1px solid var(--line);border-radius:12px;padding:9px 12px}
+  .ws-lbl{font-family:Oswald;font-size:11px;letter-spacing:2px;color:var(--amber);text-transform:uppercase;white-space:nowrap}
+  .ws-row select{width:auto;min-width:190px;max-width:280px;padding:6px 26px 6px 10px;font-size:12px}
+  .ws-row button{padding:6px 10px;font-size:11px}
+  .ws-check{display:flex;align-items:center;gap:6px;margin-left:auto;font-size:11.5px;color:var(--dim);cursor:pointer;white-space:nowrap}
+  .ws-strip{display:none;align-items:center;gap:6px;flex-wrap:wrap;padding:6px 12px;background:var(--panel2);border:1px solid var(--line);border-radius:10px}
+  .ws-strip-lbl{font-size:10px;text-transform:uppercase;letter-spacing:1.2px;color:var(--faint);margin-right:2px}
+  .ws-chip{display:inline-flex;align-items:center;gap:6px;padding:4px 9px;border-radius:99px;font-size:11px;background:var(--panel3);border:1px solid var(--line2)}
+  .ws-chip.locked{border-color:rgba(240,163,46,.45);color:var(--amber2)}
+  .ws-chip.editable{border-color:rgba(45,212,191,.45);color:var(--teal)}
+  .ws-chip.off{opacity:.5}
+  .ws-chip img,.ws-avatar-txt{width:18px;height:18px;border-radius:50%;object-fit:cover;background:var(--panel);display:inline-flex;align-items:center;justify-content:center;font-size:10px;font-weight:700}
+  .ws-chip small{font-size:10px;opacity:.85}
+  #wsModalOverlay{position:fixed;inset:0;background:rgba(4,5,8,.82);backdrop-filter:blur(8px);display:none;align-items:center;justify-content:center;z-index:110;padding:20px}
+  #wsModalOverlay.open{display:flex}
+  #wsModal{width:min(780px,100%);max-height:88vh;overflow-y:auto;background:var(--panel);border:1px solid var(--line2);border-radius:14px;padding:20px;box-shadow:0 24px 60px rgba(0,0,0,.7)}
+  .ws-modal-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:12px}
+  .ws-modal-head h3{font-family:Oswald;font-size:18px;letter-spacing:2px}.ws-modal-head h3 b{color:var(--amber)}
+  .ws-close{width:32px;height:32px;border-radius:50%;padding:0;font-size:14px}
+  .ws-tabs{display:flex;gap:8px;margin-bottom:14px;border-bottom:1px solid var(--line);padding-bottom:10px}
+  .ws-tabs button.active{border-color:var(--amber);color:var(--amber2);background:rgba(240,163,46,.08)}
+  .ws-cast-list{display:flex;flex-direction:column;gap:10px}
+  .ws-char-row{display:flex;gap:12px;padding:12px;background:var(--panel2);border:1px solid var(--line);border-radius:10px;align-items:flex-start}
+  .ws-char-row.editing{flex-direction:column;align-items:stretch}
+  .ws-char-thumb{width:56px;height:56px;border-radius:8px;flex:none;background:var(--panel3) center/cover no-repeat;border:1px solid var(--line2);display:flex;align-items:center;justify-content:center;font-family:Oswald;font-size:20px;color:var(--amber)}
+  .ws-char-info{flex:1;min-width:0}
+  .ws-char-info p{font-size:11.5px;color:var(--dim);margin:6px 0 8px;line-height:1.5}
+  .ws-char-actions{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+  .ws-char-actions button{padding:4px 8px;font-size:11px}
+  .ws-edit-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  #wsModal input[type=text]{width:100%;background:var(--panel2);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font:12px Inter}
+  .ws-add-box{margin-top:14px;border:1px solid var(--line2);border-radius:10px;padding:12px;background:var(--bg2)}
+  .ws-add-box summary{cursor:pointer;font-weight:600;font-size:12.5px;color:var(--amber2)}
+  @media(max-width:720px){.ws-bar{padding:10px 14px 0}.ws-check{margin-left:0}.ws-edit-grid{grid-template-columns:1fr}}
+
   /* --- mobile responsive --- */
   @media(max-width:720px){
     header{padding:0 12px;gap:10px}
@@ -196,6 +233,24 @@
   </div>
 </header>
 <div id="gprog"><div></div></div>
+
+<section class="ws-bar" id="workspaceBar" aria-label="Project workspace">
+  <div class="ws-row">
+    <span class="ws-lbl">Project Workspace</span>
+    <select id="workspaceSelect" aria-label="Select project workspace"></select>
+    <button type="button" id="btnWsNew">+ New</button>
+    <button type="button" id="btnWsRename" style="display:none">✎ Rename</button>
+    <button type="button" id="btnWsManage" class="violet-btn">🎭 Cast &amp; Stories (<span id="wsCastCount">0</span>)</button>
+    <button type="button" id="btnWsSaveStory" class="teal-btn">💾 Save Story</button>
+    <button type="button" id="btnWsNewStory">📄 New Story</button>
+    <button type="button" id="btnWsDelete" style="display:none;color:var(--red)">🗑</button>
+    <label class="ws-check" title="Automatically reuse locked cameo characters and their reference portraits when generating new storyboards in this project">
+      <input type="checkbox" id="wsKeepCameos" checked style="accent-color:var(--amber)">
+      <span>Reuse workspace cameo characters</span>
+    </label>
+  </div>
+  <div class="ws-strip" id="wsCastStrip"></div>
+</section>
 
 <div class="wrap">
   <div>
@@ -332,7 +387,14 @@ The Director AI will:
   <div>
     <!-- CHARACTER PROFILES -->
     <div id="charSection" style="display:none">
-      <div class="chars-head"><h2>CHARACTER <b>PROFILES</b></h2><span class="count" id="charcount2"></span></div>
+      <div class="chars-head">
+        <h2>CHARACTER <b>PROFILES</b></h2>
+        <span class="count" id="charcount2"></span>
+        <div style="margin-left:auto;display:flex;gap:6px;flex-wrap:wrap">
+          <button type="button" id="btnImportCameo" style="padding:5px 10px;font-size:11px">＋ Import cameo</button>
+          <button type="button" id="btnSaveAllCast" class="violet-btn" style="padding:5px 10px;font-size:11px">💾 Save cast to workspace</button>
+        </div>
+      </div>
       <button id="btnRetryRefs" style="display:none;margin-bottom:12px" onclick="retryFailedCharacterRefs()">Retry failed references</button>
       <div id="charGrid" class="char-grid"></div>
     </div>
@@ -369,9 +431,13 @@ The Director AI will:
     <div class="mbody" id="mbody"></div>
   </div>
 </div>
+<div id="wsModalOverlay">
+  <div id="wsModal"><div id="wsModalBody"></div></div>
+</div>
 
 <script src="/auth.js"></script>
 <script src="/storyboard-cloud.js"></script>
+<script src="/storyboard-workspaces.js?v=20261210"></script>
 <script src="/modelscope-controls.js"></script>
 <script src="/giz-controls.js?v=20261210"></script>
 <script>
@@ -657,6 +723,19 @@ async function init(){
     syncVideoOptions();$('script').oninput();
   }
   await refresh();
+  await window.SBWorkspace?.init({
+    getBoard: () => ({ chars: CHARS, frames: FRAMES, cloudJobId: CLOUD_JOB?.id || '', finalUrl: FINAL_FILM?.url || '' }),
+    setBoard: async (b) => {
+      stopCloudWatch?.(); CLOUD_JOB = null;
+      CHARS = Array.isArray(b.chars) ? b.chars : [];
+      FRAMES = Array.isArray(b.frames) ? b.frames : [];
+      OFFLINE_BOARD = true;
+      try { localStorage.setItem('sb_chars', JSON.stringify(CHARS)); localStorage.setItem('sb_frames', JSON.stringify(FRAMES)); } catch {}
+      if (b.finalUrl) { try { rememberFinalFilm(b.finalUrl); } catch {} } else { resetStoryboardAssets(); }
+      await refresh({ characters: CHARS, frames: FRAMES });
+    },
+    refreshBoard: () => refresh({ characters: CHARS, frames: FRAMES })
+  });
   poll();setInterval(poll,2500);
   document.addEventListener('keydown',e=>{if(e.key==='Escape')closeModal()});
 }
@@ -696,17 +775,21 @@ async function refresh(d){
     $('charcount2').textContent=`${CHARS.length} locked profiles`;
     const v=Date.now();
     $('btnRetryRefs').style.display=CHARS.some(c=>c.reference_error)?'':'none';
-    $('charGrid').innerHTML=CHARS.map((c,index)=>`
+    $('charGrid').innerHTML=CHARS.map((c,index)=>{
+      const wsCtrl=window.SBWorkspace?.characterCardControls?.(c,index)||{badge:'',button:''};
+      return `
       <div class="char-card">
         <div class="cimg ${c.hasRef?'hasimg':''}" ${c.hasRef?`style="background-image:url('${esc(/^https?:/.test(c.reference_image_url||'')?c.reference_image_url:`/frames/char_${(c.id||'').replace(/\s+/g,'_')}_ref.png?v=${v}`)}')"`:''}>
           ${c.hasRef?'':'<span>awaiting render</span>'}
         </div>
         <div class="cname">${esc(c.name||c.id)}</div>
         <div class="cage">${c.age?c.age+' years old ':''}${esc(c.id)}</div>
+        ${wsCtrl.badge}
         <div class="cdesc">${esc(c.description).slice(0,180)}…</div>
         ${c.reference_error?`<p class="cdesc" style="color:#f87171">${esc(c.reference_error.message)}</p>`:''}
-        <div class="cbtn"><button onclick="openCharacterRef(${index})">Edit reference prompt</button><button onclick="regenChar(CHARS[${index}].id)">↻ Re-render ref</button></div>
-      </div>`).join('');
+        <div class="cbtn"><button onclick="openCharacterRef(${index})">Edit reference prompt</button><button onclick="regenChar(CHARS[${index}].id)">↻ Re-render ref</button>${wsCtrl.button}</div>
+      </div>`;
+    }).join('');
   } else { $('charSection').style.display='none'; }
   renderFinalFilm(d);
   // frames
@@ -795,6 +878,7 @@ async function acceptCharacterResults(result){
   if(Array.isArray(result.characters)){
     CHARS=result.characters;
     try{localStorage.setItem('sb_chars',JSON.stringify(CHARS))}catch(e){}
+    window.SBWorkspace?.syncBoardCharacters?.(CHARS);
     await refresh({characters:CHARS,frames:FRAMES});
   }
   for(const err of result.errors||[])logLocal(`${err.character}: ${err.message}`,'err');
@@ -946,7 +1030,8 @@ $('btnStoryboard').onclick=async()=>{
     // Vercel kills functions at 300s — abort the fetch at 290s so the user gets
     // a clear error instead of an endless hang when the storyboard stalls.
     const clipDuration=Number($('clipDuration').value);
-    const r=await api('/storyboard',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({script,model:$('chatModel').value,duration:Number($('duration').value),look:$('look').value,language:$('language').value,style:$('style').value,clipDuration:window.SBGiz?.videoSettings(clipDuration)?.duration??clipDuration}),signal:IS_VERCEL_CLIENT?AbortSignal.timeout(290000):undefined});
+    const workspaceCharacters=window.SBWorkspace?.storyboardCharactersPayload?.()||[];
+    const r=await api('/storyboard',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({script,model:$('chatModel').value,duration:Number($('duration').value),look:$('look').value,language:$('language').value,style:$('style').value,clipDuration:window.SBGiz?.videoSettings(clipDuration)?.duration??clipDuration,workspaceId:window.SBWorkspace?.activeWorkspaceId?.()||'',workspaceCharacters}),signal:IS_VERCEL_CLIENT?AbortSignal.timeout(290000):undefined});
     if(r.error){LOCAL_RESULT='failed';alert(r.error);return}
     if(IS_VERCEL_CLIENT)LOCAL_RESULT=USER_CANCELLED?'cancelled':'complete';
     // On Vercel the storyboard comes back inline (ephemeral /tmp) — render it directly.
@@ -964,7 +1049,8 @@ $('btnAuto').onclick=async()=>{
   const r=await api('/run-all',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
     ...(window.SBModelscope?.payload()||{}),script,model:$('chatModel').value,duration:Number($('duration').value),look:$('look').value,
     style:$('style').value,imageModel:$('imageModel').value,videoModel:$('videoModel').value,style:$('style').value,ratio:$('ratio').value,
-    voice:$('voice').value,consistency:$('consistency').checked,language:$('language').value,narrationMode:$('narrationMode').value,narrationEngine:$('narrationEngine').value,narrVolume:Number($('narrVolume').value),origVolume:Number($('origVolume').value),chainContinuity:$('chainContinuity').checked,clipDuration:Number($('clipDuration').value),resolution:$('videoResolution').value
+    voice:$('voice').value,consistency:$('consistency').checked,language:$('language').value,narrationMode:$('narrationMode').value,narrationEngine:$('narrationEngine').value,narrVolume:Number($('narrVolume').value),origVolume:Number($('origVolume').value),chainContinuity:$('chainContinuity').checked,clipDuration:Number($('clipDuration').value),resolution:$('videoResolution').value,
+    workspaceId:window.SBWorkspace?.activeWorkspaceId?.()||'',workspaceCharacters:window.SBWorkspace?.storyboardCharactersPayload?.()||[]
   })}).catch(e=>{alert('Error: '+e.message);return{error:e.message}});
   if(r.error)alert(r.error);
 };
@@ -1390,7 +1476,7 @@ async function saveCharacterRef(index){
   await regenChar(c.id,true);openCharacterRef(CHARS.findIndex(x=>x.id===c.id));
 }
 
-function cloudFilmOptions(){return {...(window.SBModelscope?.payload()||{}),...(window.SBGiz?.payload()||{}),voiceUrls:JSON.parse(localStorage.getItem('sb_voice_urls')||'{}'),model:$('chatModel').value,duration:Number($('duration').value),look:$('look').value,style:$('style').value,imageModel:$('imageModel').value,videoModel:$('videoModel').value,ratio:$('ratio').value,voice:$('voice').value,language:$('language').value,narrationMode:$('narrationMode').value,narrationEngine:$('narrationEngine').value,narrVolume:Number($('narrVolume').value),origVolume:Number($('origVolume').value),consistency:$('consistency').checked,chainContinuity:$('chainContinuity').checked,clipDuration:Number($('clipDuration').value),resolution:$('videoResolution').value,title:($('script').value||'Storyboard film').split('\n').find(s=>s.trim())?.replace(/^#+\s*/,'').slice(0,120)};}
+function cloudFilmOptions(){return {...(window.SBModelscope?.payload()||{}),...(window.SBGiz?.payload()||{}),voiceUrls:JSON.parse(localStorage.getItem('sb_voice_urls')||'{}'),workspaceId:window.SBWorkspace?.activeWorkspaceId?.()||'',workspaceCharacters:window.SBWorkspace?.storyboardCharactersPayload?.()||[],model:$('chatModel').value,duration:Number($('duration').value),look:$('look').value,style:$('style').value,imageModel:$('imageModel').value,videoModel:$('videoModel').value,ratio:$('ratio').value,voice:$('voice').value,language:$('language').value,narrationMode:$('narrationMode').value,narrationEngine:$('narrationEngine').value,narrVolume:Number($('narrVolume').value),origVolume:Number($('origVolume').value),consistency:$('consistency').checked,chainContinuity:$('chainContinuity').checked,clipDuration:Number($('clipDuration').value),resolution:$('videoResolution').value,title:($('script').value||'Storyboard film').split('\n').find(s=>s.trim())?.replace(/^#+\s*/,'').slice(0,120)};}
 function renderCloudFilm(j){
  $('phasepill').classList.toggle('busy',SBStoryCloud.active(j));$('phasetxt').textContent='CLOUD · '+(j.status==='running'||j.result?.phase?(j.message||j.phase):j.status.toUpperCase());$('gprog').firstElementChild.style.width=j.percent+'%';$('btnCancel').style.display=SBStoryCloud.active(j)?'':'none';
  $('log').textContent=(j.logs||[]).join('\n');$('log').scrollTop=$('log').scrollHeight;
@@ -1404,6 +1490,7 @@ function applyCloudUpdate(j){
    localStorage.setItem('sb_chars',JSON.stringify(CHARS));localStorage.setItem('sb_frames',JSON.stringify(FRAMES));
    localStorage.setItem('sb_clip_urls',JSON.stringify(Object.fromEntries(FRAMES.filter(f=>f.clip_url).map(f=>[f.frame,f.clip_url]))));
    if(j.result?.voiceUrls)localStorage.setItem('sb_voice_urls',JSON.stringify(j.result.voiceUrls));
+   window.SBWorkspace?.syncBoardCharacters?.(CHARS);
  }
  renderCloudFilm(j);
  if(j.board?.frames?.length)return refresh({characters:CHARS,frames:FRAMES});

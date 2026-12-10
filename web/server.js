@@ -32,6 +32,7 @@ const isGiz = (model,kind) => giz.meta(model)?.kind === kind;
 const gizProvider = giz.createGizProvider({ getKey: () => GIZ_API_KEY, log: message => logLine(message) });
 const { Readable } = require('node:stream');
 const { createJobStore, createStudioJobs } = require('./studio-jobs');
+const { createWorkspaceStore, mergeWorkspaceCharacters, workspacePromptBlock } = require('./workspaces');
 const studioQueue = require('./studio-queue');
 const { createTasks } = require('./tasks');
 const STUDIO_WORKER = Symbol('trusted studio worker');
@@ -3342,7 +3343,7 @@ function lockSacredCharacter(c, script = '') {
   };
 }
 
-async function generateStoryboard(script, model, targetDuration = 120, look = '', language = DEFAULT_LANGUAGE, secPerFrame = 6, style = 'cinematic') {
+async function generateStoryboard(script, model, targetDuration = 120, look = '', language = DEFAULT_LANGUAGE, secPerFrame = 6, style = 'cinematic', options = {}) {
   const frameCount = storyboardFrameCount(targetDuration, secPerFrame);
   // Model chain — the selected model first, then reliable fallbacks. A single
   // model returning malformed JSON used to kill the whole storyboard phase
@@ -3395,9 +3396,11 @@ async function generateStoryboard(script, model, targetDuration = 120, look = ''
 
   // ---- PHASE 1: Generate characters ----
   logLine('phase 1: generating characters...');
+  const workspaceChars = Array.isArray(options.workspaceCharacters) ? options.workspaceCharacters : [];
+  const wsBlock = workspacePromptBlock(workspaceChars);
   const charMsgs = [
     { role: 'system', content: CHARACTERS_PROMPT + langSystem + styleSystem },
-    { role: 'user', content: `SCRIPT:\n${script}${lookBlock}${langBlock}\n\nReturn ONLY the JSON object with "characters" key. Nothing else.` }
+    { role: 'user', content: `SCRIPT:\n${script}${lookBlock}${langBlock}${wsBlock}\n\nReturn ONLY the JSON object with "characters" key. Nothing else.` }
   ];
   let characters = [], charModel = model;
   for (const m of activeModels) {
@@ -3443,10 +3446,12 @@ async function generateStoryboard(script, model, targetDuration = 120, look = ''
         id: c.id || `Character ${String.fromCharCode(65 + i)}`,
         name: c.name || `Character ${String.fromCharCode(65 + i)}`,
         age: c.age || null,
+        workspace_id: c.workspace_id || undefined,
         description,
         reference_prompt: c.reference_prompt || `character portrait of ${description}, waist-up 3/4 view, neutral background, soft directional key light, 85mm portrait lens`
       }, script);
     });
+  characters = mergeWorkspaceCharacters(characters, workspaceChars);
   if (!characters.length) throw new Error('all models failed for characters');
   logLine(`phase 1 done: ${characters.length} characters locked (model: ${charModel})`);
   await writeJson(storyPath('charsJson'), characters);
@@ -3563,13 +3568,18 @@ async function generateStoryboard(script, model, targetDuration = 120, look = ''
 
 // ================================ IMAGE GENERATION ================================
 
+const hasLockedCameoRef = (c, onlyIds) => !(Array.isArray(onlyIds) && onlyIds.includes(c.id)) && !!c.locked_portrait && /^https?:\/\//i.test(c.reference_image_url || '');
+
 async function generateCharRefs(characters, imageModel = 'seedream-5', style = 'cinematic', opts = {}) {
   const targets = Array.isArray(opts.only) ? characters.filter(c => opts.only.includes(c.id)) : characters;
   setPhase('char-refs', targets.length);
   logLine(`generating character reference images for ${targets.length} character(s) — model: ${imageModel} — style: ${STYLES[style]?.label || 'Cinematic'}`);
   
-  const work = targets.filter(c => !fs.existsSync(charRefFile(c.id)));
-  for (const c of targets.filter(c => fs.existsSync(charRefFile(c.id)))) { job.done++; job.ok++; }
+  const work = targets.filter(c => !fs.existsSync(charRefFile(c.id)) && !hasLockedCameoRef(c, opts.only));
+  for (const c of targets.filter(c => fs.existsSync(charRefFile(c.id)) || hasLockedCameoRef(c, opts.only))) {
+    if (hasLockedCameoRef(c, opts.only)) logLine(`${c.id} (${c.name}): reusing locked workspace cameo portrait`);
+    job.done++; job.ok++;
+  }
   if (work.length === 0) { logLine('all char refs exist, skipping'); job.phase = 'idle'; return; }
 
   // Enhance all prompts in parallel
@@ -3761,7 +3771,7 @@ async function repairImagePrompt(frameNum, prompt, imageModel) {
 async function generateImages(frames, imageModel, ratio, style, consistency = true, characters = []) {
   const styleLabel = STYLES[style]?.label || 'Cinematic';
   setPhase('images', frames.length);
-  const refById = new Map((characters || []).filter(c => !c.reference_style || c.reference_style === style).map(c => [c.id, c.reference_image_url]).filter(([, u]) => !!u));
+  const refById = new Map((characters || []).filter(c => c.locked_portrait || !c.reference_style || c.reference_style === style).map(c => [c.id, c.reference_image_url]).filter(([, u]) => !!u));
   const useRefs = consistency && refById.size > 0;
   logLine(`image phase: ${frames.length} frame(s) — ${imageModel} @ ${ratio} — style: ${styleLabel} — character lock: ${useRefs ? 'ON' : 'off'}`);
   
@@ -6186,6 +6196,30 @@ const routeRequest = async (req, res) => {
       }catch(e){return sendJson(res,e.statusCode||503,{error:e.message});}
     }
 
+    if (p === '/api/workspaces' || p.startsWith('/api/workspaces/')) {
+      try {
+        if (p === '/api/workspaces' && req.method === 'GET') {
+          return sendJson(res, 200, { ok: true, workspaces: await workspaceStore.list(req.user.id), persistence: authMode === 'pg' ? 'pg' : (IS_VERCEL ? 'client' : 'file') });
+        }
+        if (p === '/api/workspaces' && req.method === 'POST') {
+          const body = await readBody(req);
+          const workspace = await workspaceStore.create(req.user, body);
+          return sendJson(res, 201, { ok: true, workspace });
+        }
+        const match = /^\/api\/workspaces\/([a-zA-Z0-9_-]{4,80})$/.exec(p);
+        if (match && req.method === 'PATCH') {
+          const body = await readBody(req);
+          const workspace = await workspaceStore.update(req.user, match[1], body);
+          return sendJson(res, workspace ? 200 : 404, workspace ? { ok: true, workspace } : { error: 'Workspace not found.' });
+        }
+        if (match && req.method === 'DELETE') {
+          const deleted = await workspaceStore.remove(req.user, match[1]);
+          return sendJson(res, deleted ? 200 : 404, deleted ? { ok: true } : { error: 'Workspace not found.' });
+        }
+        return sendJson(res, 405, { error: 'Method not allowed.' });
+      } catch (e) { return sendJson(res, e.statusCode || 500, { error: e.message }); }
+    }
+
     if (p === '/api/studio-jobs' || p.startsWith('/api/studio-jobs/')) {
       try {
         if (p === '/api/studio-jobs' && req.method === 'POST') {
@@ -6253,14 +6287,14 @@ const routeRequest = async (req, res) => {
     if (p === '/api/storyboard' && req.method === 'POST') {
       reapStaleJob();
       if (job.phase !== 'idle') return sendJson(res, 409, { error: 'busy' });
-      const { script, model, duration, look, language, clipDuration, style } = await readBody(req);
+      const { script, model, duration, look, language, clipDuration, style, workspaceCharacters } = await readBody(req);
       if (!script || script.trim().length < 10) return sendJson(res, 400, { error: 'script too short' });
       const targetDuration = Math.max(10, Math.min(600, Number(duration) || 120));
       const secPerFrame = Number(clipDuration) || 6;
       setPhase('storyboard', 1); logLine(`storyboard generation: ${model || MODELS[0]} — target ${targetDuration}s — ${secPerFrame}s per clip — style: ${STYLES[style]?.label || 'Cinematic'} — language: ${LANGUAGES.find(l => l.id === language)?.label || 'English'}`);
   if (IS_VERCEL || req[STUDIO_WORKER]) return (async () => {
     try {
-      const { characters, frames } = await generateStoryboard(script, model || MODELS[0], targetDuration, look || '', language || DEFAULT_LANGUAGE, secPerFrame, style);
+      const { characters, frames } = await generateStoryboard(script, model || MODELS[0], targetDuration, look || '', language || DEFAULT_LANGUAGE, secPerFrame, style, { workspaceCharacters });
       job.ok = 1; job.done = 1;
       const totalDur = frames.reduce((s, f) => s + (f.duration_sec || 0), 0);
       logLine(`storyboard ready: ${characters.length} characters, ${frames.length} frames (${totalDur}s total)`);
@@ -6275,7 +6309,7 @@ const routeRequest = async (req, res) => {
   })();
       (async () => {
         try {
-          const { characters, frames } = await generateStoryboard(script, model || MODELS[0], targetDuration, look || '', language || DEFAULT_LANGUAGE, secPerFrame, style);
+          const { characters, frames } = await generateStoryboard(script, model || MODELS[0], targetDuration, look || '', language || DEFAULT_LANGUAGE, secPerFrame, style, { workspaceCharacters });
           job.ok = 1; job.done = 1;
           const totalDur = frames.reduce((s, f) => s + (f.duration_sec || 0), 0);
           logLine(`storyboard ready: ${characters.length} characters, ${frames.length} frames (${totalDur}s total)`);
@@ -6386,7 +6420,7 @@ const routeRequest = async (req, res) => {
         setPhase('storyboard', 1);
         logLine(`auto pipeline (vercel sync): storyboard — ${body.model || MODELS[0]} — target ${targetDuration}s — ${secPerFrame}s per clip — job ${jobId}`);
         try {
-          const sb = await generateStoryboard(script, body.model || MODELS[0], targetDuration, body.look || '', language, secPerFrame, body.style);
+          const sb = await generateStoryboard(script, body.model || MODELS[0], targetDuration, body.look || '', language, secPerFrame, body.style, { workspaceCharacters: body.workspaceCharacters });
           const characters = sb.characters, frames = sb.frames;
           if (job.cancelRequested) {
             logLine(`auto pipeline: cancelled during storyboard — discarding result (job ${jobId})`);
@@ -6423,7 +6457,7 @@ const routeRequest = async (req, res) => {
           await cleanOutputs(); job.done = 1; job.ok = 1;
 
           setPhase('storyboard', 1); logLine(`auto pipeline: storyboard — ${body.model || MODELS[0]} — target ${targetDuration}s — ${secPerFrame}s per clip — narration: ${narrationMode} — language: ${language}`);
-          const sb = await generateStoryboard(script, body.model || MODELS[0], targetDuration, body.look || '', language, secPerFrame, body.style);
+          const sb = await generateStoryboard(script, body.model || MODELS[0], targetDuration, body.look || '', language, secPerFrame, body.style, { workspaceCharacters: body.workspaceCharacters });
           characters = sb.characters; frames = sb.frames;
           job.done = 1; job.ok = 1;
           logLine(`auto pipeline: storyboard ready — ${characters.length} characters, ${frames.length} frames`);
@@ -6483,7 +6517,7 @@ const routeRequest = async (req, res) => {
           error: 'Refresh Storyboard with Ctrl+Shift+R to load the current image workflow, reselect your image model, then retry Character References. Your storyboard is retained.',
           max_images_per_request: 1, commit: (process.env.VERCEL_GIT_COMMIT_SHA || '').slice(0,7) });
       }
-      if (body.force === true) { for (const c of chars) { try { fs.unlinkSync(charRefFile(c.id)); } catch {} } }
+      if (body.force === true) { for (const c of chars) { if (hasLockedCameoRef(c, null)) continue; try { fs.unlinkSync(charRefFile(c.id)); } catch {} } }
       else if (Array.isArray(body.force)) { for (const id of body.force) { try { fs.unlinkSync(charRefFile(id)); } catch {} } }
       if (IS_VERCEL || req[STUDIO_WORKER]) return (async () => {
         try {
@@ -6491,7 +6525,7 @@ const routeRequest = async (req, res) => {
           job.phase = 'idle';
           // Return refreshed characters (incl. reference_image_url) so the client keeps
           // its copy in sync even though /api/status is per-instance on Vercel.
-          const failed = targets.filter(c => c.reference_error || !fs.existsSync(charRefFile(c.id))).map(c => c.id);
+          const failed = targets.filter(c => c.reference_error || (!fs.existsSync(charRefFile(c.id)) && !hasLockedCameoRef(c, requestedIds))).map(c => c.id);
           const errors = targets.filter(c => c.reference_error).map(c => ({ character: c.id, ...c.reference_error }));
           return sendJson(res, 200, { ok: !failed.length, failed, errors, characters: chars,
             ...(failed.length ? { error: errors.map(e => `${e.character}: ${e.message}`).join('; ') || `Character references failed: ${failed.join(', ')}` } : {}) });
@@ -7998,7 +8032,8 @@ RULES:
          trey6.shape(MODEL,treyParams);
          if(!String(process.env.TREY6_API_KEY||'').trim())return sendJson(res,503,{error:'Set TREY6_API_KEY on the server to use Trey6.'});
          const anchor=chainAnchor||imageUrl;
-         if(MODEL==='trey6:minimax-h3'&&anchor){
+         const shouldNormalizeTreyAnchor=anchor&&(MODEL==='trey6:minimax-h3'||(trey6.meta(MODEL)?.frames&&Number(body.promptRetryAttempt)>0));
+         if(shouldNormalizeTreyAnchor){
            try{
              const bytes=/^https:\/\//i.test(anchor)&&await refImageBuffer(anchor);
              if(!bytes?.length||!imageMime(bytes))throw Error('The saved image could not be downloaded or is not a supported image.');
@@ -8014,12 +8049,17 @@ RULES:
                if(!/^https:\/\//i.test(hosted))throw Error('Image hosting did not return a usable HTTPS link.');
                treyParams.image=hosted;treyParams.chainAnchor=chainAnchor?hosted:'';
              }catch{
-               // MiniMax derives I2V aspect ratio from the image, not the ratio field.
-               const [,iw,ih]=stderr.match(/Parsed_showinfo[^\r\n]*\bs:(\d+)x(\d+)/)||[];
-               if(Math.min(Number(iw),Number(ih))<256||Math.max(Number(iw),Number(ih))>5760||Number(iw)*rh!==Number(ih)*rw||bytes.length>30000000)throw Error('Could not host the normalized opening image, and the original does not match the selected ratio or image limits.');
+               if(MODEL==='trey6:minimax-h3'){
+                 // MiniMax derives I2V aspect ratio from the image, not the ratio field.
+                 const [,iw,ih]=stderr.match(/Parsed_showinfo[^\r\n]*\bs:(\d+)x(\d+)/)||[];
+                 if(Math.min(Number(iw),Number(ih))<256||Math.max(Number(iw),Number(ih))>5760||Number(iw)*rh!==Number(ih)*rw||bytes.length>30000000)throw Error('Could not host the normalized opening image, and the original does not match the selected ratio or image limits.');
+               }
                logLine(`Trey6 scene ${sceneN}: JPEG re-host unavailable; using the verified original opening frame URL.`);
              }
-           }catch(e){return sendJson(res,502,{error:`Scene ${sceneN}: Could not prepare the saved opening frame for Trey6 MiniMax H3. ${e.message.split('\n')[0].slice(0,180)} No render was submitted.`});}
+           }catch(e){
+             if(MODEL==='trey6:minimax-h3')return sendJson(res,502,{error:`Scene ${sceneN}: Could not prepare the saved opening frame for Trey6 MiniMax H3. ${e.message.split('\n')[0].slice(0,180)} No render was submitted.`});
+             logLine(`Trey6 scene ${sceneN}: retry anchor normalization skipped (${e.message.split('\n')[0].slice(0,120)})`);
+           }
          }
        }
       // Credit gate on the SUBMIT only — polling or retrying a refunded Trey6 task must not charge twice.
@@ -9178,6 +9218,11 @@ async function executeStudioStep(job, route, body) {
     await Promise.all([scope.videoDir,scope.framesDir,...(scope.storyPaths?[scope.storyPaths.storyboard]:[])].map(dir=>fsp.rm(dir,{recursive:true,force:true}).catch(()=>{})));
   }
 }
+const workspaceStore = createWorkspaceStore({
+  root: ROOT,
+  isVercel: IS_VERCEL,
+  getDb: async () => { await initAuthStore(); return authMode === 'pg' ? authPool : null; }
+});
 const studioJobs=createStudioJobs({
   store:createJobStore({root:ROOT,isVercel:IS_VERCEL,getDb:async()=>{await initAuthStore();return authMode==='pg'?authPool:null;}}),
   publish:studioQueue.publish,execute:executeStudioStep,
@@ -9191,7 +9236,7 @@ module.exports = requestHandler;
 module.exports.processStudioJob = studioJobs.process;
 // Exposed for the pipeline/test-*.js regression tests.
 module.exports.__internal = {
-  gizProvider, giz, mixSoundtrack,
+  gizProvider, giz, mixSoundtrack, workspaceStore, mergeWorkspaceCharacters, workspacePromptBlock,
   STYLES, applyStyle, assetVault, modelscopeImages, submitTask, waitTask, studioJobs, executeStudioStep, pollStudioTask, storyPath, storyboardScope, job, withStoryboardRun, frameFile, videoFile, saveStoryboardJob, loadStoryboardJob,
   flashloopScenePlan,
   storyboardFrameCount, emergencyImageChain, vocalizeAnimationPrompts,

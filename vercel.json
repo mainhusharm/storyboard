@@ -85,7 +85,7 @@
       ]
     },
     {
-      "source": "/(giz-controls|modelscope-controls|storyboard-cloud|task-monitor|auth)\\.js",
+      "source": "/(giz-controls|modelscope-controls|storyboard-cloud|storyboard-workspaces|task-monitor|auth)\\.js",
       "headers": [
         {
           "key": "Cache-Control",
