@@ -62,7 +62,47 @@
     if(options.musicVolume!==undefined){selection.musicVolume=options.musicVolume;const gain=get('musicVolume');if(gain)gain.value=options.musicVolume;}
     persist();
   }
-  window.SBGiz={values,payload,restore,videoSettings,active:()=>Object.keys(values()).length>0||!!get('musicModel')?.value||!!get('gizSpeechEngine')?.value};
+  function renderDurationNotice({notice,modelSelect,durationSelect,onSwitch}){
+    if(!notice||!modelSelect||!durationSelect)return;
+    const v=modelSelect.value;
+    const d=Number(durationSelect.value)||8;
+    const tm=window.SBTrey6?.video?.();
+    let maxSecs=30,label='';
+    if(tm){maxSecs=Math.max(...tm.durations);label=tm.label;}
+    else if(v==='grok-video'){maxSecs=10;label='Grok Video';}
+    else if(v==='omni-flash'||v==='veo-3.1'){maxSecs=8;label=v==='omni-flash'?'Omni Flash':'Veo 3.1';}
+    else if(v.startsWith('wan3.0')||v.startsWith('giz:'))maxSecs=30;
+    else{maxSecs=15;label=modelSelect.selectedOptions?.[0]?.textContent?.split('\u2014')[0]?.trim()||v;}
+    if(d>maxSecs){
+      notice.style.display='';
+      notice.style.borderColor='rgba(240,163,46,.45)';
+      notice.style.color='var(--amber2)';
+      notice.replaceChildren();
+      const msg=document.createElement('div');
+      msg.textContent=`${label} caps at ${maxSecs}s per clip. Switch model to render ${d}s shots:`;
+      const row=document.createElement('div');
+      row.style.cssText='display:flex;flex-wrap:wrap;gap:6px;margin-top:6px';
+      for(const [id,name]of [['trey6:seedance-2.5','Seedance 2.5 (30s)'],['trey6:magi-2','Magi 2 (30s)'],['wan3.0-video','Wan 3.0 (30s)']]){
+        if(!Array.from(modelSelect.options).some(o=>o.value===id))continue;
+        const btn=document.createElement('button');
+        btn.type='button';
+        btn.textContent=name;
+        btn.style.cssText='padding:4px 8px;font-size:10.5px;border-radius:6px';
+        btn.onclick=()=>onSwitch(id,d);
+        row.append(btn);
+      }
+      notice.append(msg,row);
+    }else if(tm&&maxSecs<30){
+      notice.style.display='';
+      notice.style.borderColor='var(--line)';
+      notice.style.color='var(--dim)';
+      notice.textContent=`Active model: ${tm.label} (max ${maxSecs}s). Selecting 20s\u201330s above lets you switch to Seedance 2.5, Magi 2, or Wan 3.0.`;
+    }else{
+      notice.style.display='none';
+      notice.replaceChildren();
+    }
+  }
+  window.SBGiz={values,payload,restore,videoSettings,renderDurationNotice,active:()=>Object.keys(values()).length>0||!!get('musicModel')?.value||!!get('gizSpeechEngine')?.value};
   function render(el){
     let box=boxes.get(el.id);if(!box){box=document.createElement('details');box.style.cssText='border:1px solid var(--line2,var(--line,#444));border-radius:10px;padding:12px;margin:12px 0;font-size:12px;max-width:100%;overflow-wrap:anywhere';const anchor=el.id==='mvModel'?get('mvResolution')?.closest('.field'):(el.closest('.field')||el.closest('label'));(anchor||el).after(box);boxes.set(el.id,box);}
     const m=models.find(m=>m.id===el.value);box.hidden=!m;box.replaceChildren();if(!m)return;
@@ -163,11 +203,12 @@
       previous=controls.map(el=>[el,[...el.options].map(o=>o.cloneNode(true)),el.value]);
       if(resolution){resolution.replaceChildren(...m.resolutions.map(r=>new Option(r,r)));resolution.disabled=false;resolution.value=m.resolutions.find(r=>r.toLowerCase()==='1080p')||m.resolutions[0];}
       if(length?.tagName==='SELECT'){
-        const durations=length.id==='clipDuration'?[...new Set([...m.durations,20,25,30])].sort((a,b)=>a-b):m.durations;
+        const maxSupported=Math.max(...m.durations);
+        const durations=maxSupported<30?[...new Set([...m.durations,20,25,30])].sort((a,b)=>a-b):m.durations;
         length.replaceChildren(...durations.map(d=>new Option(m.durations.includes(d)?d+'s':d+'s (needs Seedance 2.5 / Magi 2 / Wan 3.0)',d)));
-        length.value=m.durations.includes(Number(currentLength))?String(currentLength):m.defaultDuration;
+        length.value=durations.includes(Number(currentLength))?String(currentLength):m.defaultDuration;
       }
-      const sceneLength=get('sceneLength');if(sceneLength){const durations=[...new Set([...m.durations,20,25,30])].sort((a,b)=>a-b);sceneLength.replaceChildren(...durations.map(d=>new Option(d+'s',d)));sceneLength.value=durations.includes(Number(currentSceneLength))?String(currentSceneLength):m.defaultDuration;}
+      const sceneLength=get('sceneLength');if(sceneLength){const maxSupported=Math.max(...m.durations);const durations=maxSupported<30?[...new Set([...m.durations,20,25,30])].sort((a,b)=>a-b):m.durations;sceneLength.replaceChildren(...durations.map(d=>new Option(m.durations.includes(d)?d+'s':d+'s (needs Seedance 2.5 / Magi 2 / Wan 3.0)',d)));sceneLength.value=durations.includes(Number(currentSceneLength))?String(currentSceneLength):m.defaultDuration;}
       if(length&&length.tagName!=='SELECT')length.value=m.defaultDuration;
       const ratio=get('ratio');if(ratio){const current=ratio.value;ratio.replaceChildren(...m.ratios.map(r=>new Option(r,r)));ratio.value=m.ratios.includes(current)?current:'16:9';}
     };

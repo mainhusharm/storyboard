@@ -371,6 +371,7 @@ A different story…" style="width:100%;min-height:150px"></textarea><button id=
             <option value="30">30s</option>
           </select>
           <div class="hint">Trey6: MiniMax H3 caps at 15s — choose Seedance 2.5 or Magi 2 for up to 30s, or HappyWan for up to 41s. Wan 3.0 also goes up to 30s.</div>
+          <div id="mvDurationNotice" style="display:none;font-size:11px;line-height:1.5;margin-top:6px;padding:7px 9px;border-radius:8px;border:1px solid var(--line);background:var(--panel2);color:var(--dim)"></div>
         </div>
       </div>
       <div class="field" style="max-width:260px;margin:0 0 12px">
@@ -402,7 +403,7 @@ A different story…" style="width:100%;min-height:150px"></textarea><button id=
 
 <script src="/auth.js"></script>
 <script src="/modelscope-controls.js"></script>
-<script src="/giz-controls.js"></script>
+<script src="/giz-controls.js?v=20261210"></script>
 <script>
 // Auth guard — shared resilient guard (window.SBAuth). Retries transient
 // /api/auth/me failures and only redirects on a real 401, so a logged-in user
@@ -607,6 +608,7 @@ $('sceneLength').addEventListener('change', () => {
   syncSceneLength();
   const md = $('mvDuration');
   if (md && md.value !== $('sceneLength').value) md.value = $('sceneLength').value;
+  updateMvDurationNotice();
   const s = $('mvSummary'); if (s) s.textContent = mvSummaryText();
 });
 syncSceneLength();
@@ -777,17 +779,33 @@ function plannedClipDuration(){
   const want=Number($('sceneLength').value)||8;
   return window.SBTrey6?.duration(want)??window.SBGiz?.videoSettings(want)?.duration??want;
 }
-function syncMvDuration(){
+function switchLongMvModel(modelId,wantedDuration){
+  const vm=$('mvModel');
+  if(!vm||!Array.from(vm.options).some(o=>o.value===modelId))return;
+  vm.value=modelId;
+  vm.dispatchEvent(new Event('change',{bubbles:true}));
+  const d=$('mvDuration');
+  if(d&&wantedDuration&&Array.from(d.options).some(o=>o.value===String(wantedDuration)))d.value=String(wantedDuration);
+  if($('sceneLength')&&wantedDuration&&Array.from($('sceneLength').options).some(o=>o.value===String(wantedDuration)))$('sceneLength').value=String(wantedDuration);
+  syncMvDuration(false);
+  if(typeof syncSceneLength==='function')syncSceneLength();
+  const s=$('mvSummary');if(s)s.textContent=mvSummaryText();
+}
+function updateMvDurationNotice(){
+  window.SBGiz?.renderDurationNotice({notice:$('mvDurationNotice'),modelSelect:$('mvModel'),durationSelect:$('mvDuration'),onSwitch:switchLongMvModel});
+}
+function syncMvDuration(applyModelDefault=true){
   const v=$('mvModel').value, d=$('mvDuration');
   if(!d)return;
   const n=Number(d.value)||8;
-  if(v.startsWith('trey6:')){$('sceneLength').value=d.value;return;}
-  if(v==='omni-flash') d.value='8';
-  else if(isMediaioVideo()) d.value='15';
-  else if(isFlamaVideo()) d.value=String(Math.max(3,Math.min(15,n)));
-  else if(v.startsWith('wan3.0')&&![1,2,3,4,5,10,15,20,25,30].includes(n)) d.value='30';
-  else if(!v.startsWith('wan3.0')&&!v.startsWith('giz:')&&n>15) d.value='15';
+  if(applyModelDefault){
+    if(v==='omni-flash') d.value='8';
+    else if(isMediaioVideo()) d.value='15';
+    else if(isFlamaVideo()&&n>15) d.value='15';
+    else if(v.startsWith('wan3.0')&&![1,2,3,4,5,10,15,20,25,30].includes(n)) d.value='30';
+  }
   $('sceneLength').value=d.value;
+  updateMvDurationNotice();
 }
 function syncVideoRatio(){
   const ratio=$('ratio');
@@ -798,17 +816,19 @@ function syncMvEngine(){
   if(!sel||!sel.options.length)return;
   const v=sel.value;
   $('btnMakeVideo').textContent='🎬 Make Video ('+((sel.options[sel.selectedIndex]?.text||v).split('—')[0].trim()||'Select a model')+')';
-  syncMvDuration();
+  syncMvDuration(lastMvModel!==v);
+  lastMvModel=v;
   syncVideoRatio();
   const resolution=$('mvResolution');
   if(isMediaioVideo())resolution.value='768P';else if(resolution.value==='768P'&&!v.startsWith('trey6:'))resolution.value='1080P';
   resolution.disabled=isMediaioVideo()||v.startsWith('giz:');
   const s=$('mvSummary'); if(s) s.textContent=mvSummaryText();
 }
+let lastMvModel=$('mvModel')?.value||'';
 document.getElementById('mvModel').addEventListener('change',syncMvEngine);
 document.addEventListener('giz-video-settings',()=>{syncMvEngine();syncSceneLength();});
 document.getElementById('mvDuration').addEventListener('change',()=>{
-  syncMvDuration();                       // mirror #sceneLength
+  syncMvDuration(false);                  // mirror #sceneLength without snapping user choice back
   if (typeof syncSceneLength === 'function') syncSceneLength();   // refresh scene-count preview
   const s=$('mvSummary'); if(s) s.textContent=mvSummaryText();
 });

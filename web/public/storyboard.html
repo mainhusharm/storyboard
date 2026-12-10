@@ -373,7 +373,7 @@ The Director AI will:
 <script src="/auth.js"></script>
 <script src="/storyboard-cloud.js"></script>
 <script src="/modelscope-controls.js"></script>
-<script src="/giz-controls.js"></script>
+<script src="/giz-controls.js?v=20261210"></script>
 <script>
 // Auth guard — shared resilient guard (window.SBAuth). Retries transient
 // /api/auth/me failures and only redirects on a real 401, so a logged-in user
@@ -632,56 +632,17 @@ async function init(){
     syncVideoOptions();
   }
   function updateClipDurationNotice(){
-    const notice=$('clipDurationNotice');
-    if(!notice)return;
-    const v=$('videoModel').value;
-    const d=Number($('clipDuration').value)||6;
-    const tm=window.SBTrey6?.video?.();
-    let maxSecs=30,label='';
-    if(tm){maxSecs=Math.max(...tm.durations);label=tm.label;}
-    else if(v==='grok-video'){maxSecs=10;label='Grok Video';}
-    else if(v==='omni-flash'||v==='veo-3.1'){maxSecs=8;label=v==='omni-flash'?'Omni Flash':'Veo 3.1';}
-    else if(v.startsWith('wan3.0')||v.startsWith('giz:'))maxSecs=30;
-    else{maxSecs=15;label=$('videoModel').selectedOptions?.[0]?.textContent?.split('—')[0]?.trim()||v;}
-    if(d>maxSecs){
-      notice.style.display='';
-      notice.style.borderColor='rgba(240,163,46,.45)';
-      notice.style.color='var(--amber2)';
-      notice.replaceChildren();
-      const msg=document.createElement('div');
-      msg.textContent=`${label} caps at ${maxSecs}s per clip. Switch Video model to render ${d}s shots:`;
-      const row=document.createElement('div');
-      row.style.cssText='display:flex;flex-wrap:wrap;gap:6px;margin-top:6px';
-      for(const [id,name]of [['trey6:seedance-2.5','Seedance 2.5 (30s)'],['trey6:magi-2','Magi 2 (30s)'],['wan3.0-video','Wan 3.0 (30s)']]){
-        if(!Array.from($('videoModel').options).some(o=>o.value===id))continue;
-        const btn=document.createElement('button');
-        btn.type='button';
-        btn.textContent=name;
-        btn.style.cssText='padding:4px 8px;font-size:10.5px;border-radius:6px';
-        btn.onclick=()=>switchLongVideoModel(id,d);
-        row.append(btn);
-      }
-      notice.append(msg,row);
-    }else if(tm&&maxSecs<30){
-      notice.style.display='';
-      notice.style.borderColor='var(--line)';
-      notice.style.color='var(--dim)';
-      notice.textContent=`Active video model: ${tm.label} (max ${maxSecs}s). Selecting 20s–30s above lets you switch to Seedance 2.5, Magi 2, or Wan 3.0.`;
-    }else{
-      notice.style.display='none';
-      notice.replaceChildren();
-    }
+    window.SBGiz?.renderDurationNotice({notice:$('clipDurationNotice'),modelSelect:$('videoModel'),durationSelect:$('clipDuration'),onSwitch:switchLongVideoModel});
   }
   function syncVideoOptions(){
     const flama=$('videoModel').value==='flama:gemini-omni-1.2-flash';
     const mediaio=$('videoModel').value==='mediaio:minimax-h3';
     const resolution=$('videoResolution');
-    if(mediaio){$('clipDuration').value='15';resolution.value='768P';}
+    if(mediaio){resolution.value='768P';}
     else if(resolution.value==='768P'&&!$('videoModel').value.startsWith('trey6:'))resolution.value='1080P';
     resolution.disabled=mediaio||$('videoModel').value.startsWith('giz:');
     if(flama||mediaio){
       if(!['16:9','9:16'].includes($('ratio').value))$('ratio').value=$('ratio').value==='3:4'?'9:16':'16:9';
-      if(Number($('clipDuration').value)<3||Number($('clipDuration').value)>15)$('clipDuration').value='15';
     }
     updateClipDurationNotice();
   }
