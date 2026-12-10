@@ -89,6 +89,18 @@ test('Giz model discovery, advanced controls and selections work across all stud
    }
    await page.select('#'+video,'trey6:minimax-h3');
    assert.equal(await page.$eval('#mvResolution,#videoResolution',el=>el.value),'768P',route);
+   if(route==='/storyboard'){
+     for(const s of ['20','25','30'])assert.ok(await page.$('#clipDuration option[value="'+s+'"]'),route+' keeps '+s+'s option on minimax-h3');
+     await page.select('#clipDuration','30');
+     await page.waitForSelector('#clipDurationNotice button');
+     await page.click('#clipDurationNotice button');
+     assert.equal(await page.$eval('#videoModel',el=>el.value),'trey6:seedance-2.5',route+' quick-switches to 30s model');
+     assert.equal(await page.$eval('#clipDuration',el=>el.value),'30',route+' preserves 30s selection after switch');
+     await page.select('#'+video,'trey6:minimax-h3');
+   }
+   if(studio){
+     for(const s of ['20','25','30'])assert.ok(await page.$('#sceneLength option[value="'+s+'"]'),route+' sceneLength keeps '+s+'s');
+   }
    const duration=await page.$eval('#mvDuration,#clipDuration',el=>el.tagName);
    const resolutionSelector=studio?'#mvResolution':'#videoResolution';
    await page.select(resolutionSelector,'2K');

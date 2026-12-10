@@ -1093,7 +1093,8 @@ ${modeRules}
 - Each scene's "imagePrompt": 90-150 words — a professional shot brief for that scene's FIRST FRAME (rendered as a still, then animated). ONE flowing paragraph, no labels or bullet points, in this exact order: (1) shot and optics — framing, lens character (e.g. 100mm macro, 35mm), depth of field, camera height and angle; (2) the subject — what it is, its material/wardrobe and exact colours; (3) its pose, action and expression, caught mid-motion; (4) the environment and background depth; (5) lighting — key direction and quality, fill/rim, colour temperature, contrast; (6) palette and finish — dominant colours, grading, texture/render style. Use concrete physical detail (materials, textures, scale, distances); no camera-movement or time words (it is one frozen frame), no on-screen text or logos. End with: ${ratio}.
 - Each scene's "videoPrompt": ${vidWords} words — a TIMELINE of ${beatCount} time-stamped beats that covers the full ${perScene} seconds. Format: ${beatExample} — consecutive segments with no gaps, ending exactly at ${perScene}s. The FIRST segment must deliver the hook. Each segment is one concrete action beat with vivid specifics (textures, scale, lighting, expressions, sounds).
 - Hit the word targets above exactly — count your words as you write. Be vivid and specific so a video model can animate it precisely, but never pad with filler.
-- STORY: Scene 1 opens with the strongest hook (cold open). Scenes flow seamlessly — each scene starts exactly where the previous one ended (same characters, same place, same light, continuous motion). The last scene ends on a satisfying payoff.${tagline ? '\n- Trend tagline: ' + tagline : ''}${userIdea ? '\n- User idea (honor it without losing the concept above): ' + userIdea : ''}${styleBlock}${refBlock}
+- STORY: Scene 1 opens with the strongest hook (cold open). Scenes flow seamlessly — each scene starts exactly where the previous one ended (same characters, same place, same light, continuous motion). The last scene ends on a satisfying payoff.
+- QUALITY & RELEVANCE: Stay 100% faithful to the user's idea, cultural setting, and chosen format — never insert unrequested clichés (like random neon/cyberpunk filler) or generic montage beats. Every scene must advance the story with clear cause-and-effect escalation, classy visual taste, cohesive wardrobe/props/lighting, and punchy, natural titles/hooks (never clickbait gibberish).${tagline ? '\n- Trend tagline: ' + tagline : ''}${userIdea ? '\n- User idea (honor it without losing the concept above): ' + userIdea : ''}${styleBlock}${refBlock}
 - Keep every prompt tight, concrete and on-concept.${trendTemplateBlock(template)}`;
 
   // Upstream models ignore temperature and return byte-identical output for
@@ -3231,10 +3232,13 @@ RELIGIOUS AND MYTHOLOGICAL CHARACTER ACCURACY:
 
 RULES:
 - description: 100-200 words, hyper-detailed. Include face, hair, eyes, skin, build, clothing, accessories
+- AUTHENTICITY & CLASS: Match the script's exact era, culture, tone, and social setting. Give each character distinctive, refined wardrobe fabrics, silhouettes, and grounded details (no anachronisms or generic stock-AI clichés).
 - reference_prompt: a standalone portrait for identifying the character (waist-up, neutral background, relaxed pose). Describe the same face, hair, clothing and distinguishing features as description. Keep story events, confrontations, injuries, dialogue and scene action out of this portrait; those belong in frame prompts.
 - id format: "Character A", "Character B", etc.`;
 
 function buildFramesPrompt(frameCount, secPerFrame) {
+  const minSpoken = Math.max(10, Math.round(secPerFrame * 2.0));
+  const maxSpoken = Math.max(18, Math.round(secPerFrame * 2.6));
   return `You are an elite AI Cinematographer. Given a script and locked character descriptions, generate a production-ready storyboard (frames only).
 
 The characters are ALREADY DEFINED. In every frame's "image_prompt" where a character appears, use a SHORT identity anchor: the character's name plus the most important face, skin/fur, hair, body, wardrobe, sacred identity, and accessory details. Do NOT paste the full biography verbatim. The frame prompt must remain concise because the image provider accepts at most 2048 characters.
@@ -3259,7 +3263,7 @@ OUTPUT FORMAT — a single JSON object:
       "continuity_notes": "...",
       "image_prompt": "90-160 words and under 1500 characters. Include concise identity anchors for every character present, plus scene, action, lighting, composition, camera angle, and mood. Do NOT include biographies, repeated instructions, or style keywords like 'photorealistic', 'cinematic', or '8K' — the visual style is applied separately by the user.",
       "negative_prompt": "...",
-      "animation_prompt": "one sentence of camera movement for AI video (6 second clip)",
+      "animation_prompt": "vivid ${secPerFrame}-second motion brief: subject action, expression/atmosphere shift, and one smooth camera move",
       "sound_design": "...",
       "transition": "cut",
       "duration_sec": ${secPerFrame},
@@ -3269,12 +3273,14 @@ OUTPUT FORMAT — a single JSON object:
 }
 
 RULES:
-- Return EXACTLY ${frameCount} frames covering the full arc (hook, setup, conflict, climax, ending)
-- Follow the SCRIPT's actual events and characters in order. Do not invent unrelated episodes, substitute another deity, or repeat one event just to fill frames. Keep narration and visible scene action about the same event.
-- Each frame will be a ${secPerFrame}-second video clip (image-to-video), so animation_prompt should describe ${secPerFrame}s of camera/subject movement
+- Return EXACTLY ${frameCount} frames covering a cohesive, classy cinematic arc (strong opening hook, clear progression, escalating conflict/emotion, climax, resonant ending)
+- Follow the SCRIPT's actual events, setting, tone, and characters in order. Stay 100% relevant to the user's premise and Creative Direction — do not invent unrelated episodes, substitute another deity, or repeat one beat just to fill frames. Keep narration and visible scene action aligned on the exact same moment.
+- NARRATION & DIALOGUE: Write polished, evocative, spoken-word narration (never dry literal captions like "Then he walks in" or cheesy filler). Pace narration + dialogue naturally to fit ${secPerFrame}s (${minSpoken}–${maxSpoken} words total per frame so voiceover flows smoothly with room to breathe).
+- VISUAL STORYTELLING: Vary shot scale deliberately across consecutive frames (wide establishing -> medium interaction -> intimate close-up -> dramatic payoff). Specify motivated lighting, foreground/background depth, and refined composition.
+- Each frame will be a ${secPerFrame}-second video clip (image-to-video), so animation_prompt must describe ${secPerFrame}s of cohesive subject movement, environmental atmosphere, and one purposeful camera move that ends in a clean pose for seamless chaining.
 - image_prompt: 90-160 words each and under 1500 characters. Include concise identity anchors, subject, action, lighting, composition, camera angle, lens, mood, and wardrobe
 - CRITICAL: Preserve canonical deity/sacred-figure identity details exactly, but never paste full character biographies into frame prompts
-- animation_prompt: describe camera movement and subject action for a ${secPerFrame}-second clip
+- continuity_notes: specify ending pose, gaze direction, prop placement, and lighting state so the next frame continues seamlessly
 - importance: low | medium | high | hero
 - Estimate timestamps cumulatively (mm:ss) — each frame is ${secPerFrame}s
 - duration_sec MUST be ${secPerFrame} for every frame`;
@@ -3347,6 +3353,8 @@ async function generateStoryboard(script, model, targetDuration = 120, look = ''
   // hiccup ended the run. These three were verified to return a parseable
   // {"frames":[...]} object, and all are fast enough for the per-call budget.
   const modelsToTry = [model, 'gemini-3.8-flash', 'deepseek-v4-flash', 'claude-haiku-5-5'].filter((m, i, a) => m && a.indexOf(m) === i);
+  const isGizModel = String(model || '').startsWith('giz:');
+  const activeModels = isGizModel ? [model] : modelsToTry;
   // Share the request budget across both phases. A fixed 155s reserve used
   // to skip ALL frame calls after a slow character response (>115s).
   const sbDeadline = IS_VERCEL ? Date.now() + 270000 : Infinity;
@@ -3354,7 +3362,8 @@ async function generateStoryboard(script, model, targetDuration = 120, look = ''
   const timeForOneMoreCall = () => Date.now() + 10000 < sbDeadline;
   const storyboardChat = (m, messages, tokens = 16384) => {
     const remaining = sbDeadline - Date.now();
-    const timeoutMs = IS_VERCEL ? Math.min(90000, remaining - 5000) : 180000;
+    const perCallCap = String(m || '').startsWith('giz:') ? 180000 : 90000;
+    const timeoutMs = IS_VERCEL ? Math.min(perCallCap, remaining - 5000) : 180000;
     if (timeoutMs < 5000) throw new Error('Storyboard request time budget exhausted');
     logLine(`storyboard: requesting ${m} (${Math.round(timeoutMs / 1000)}s call budget)`);
     return chatCompletion(m, messages, tokens, 0.7, { timeoutMs });
@@ -3391,19 +3400,18 @@ async function generateStoryboard(script, model, targetDuration = 120, look = ''
     { role: 'user', content: `SCRIPT:\n${script}${lookBlock}${langBlock}\n\nReturn ONLY the JSON object with "characters" key. Nothing else.` }
   ];
   let characters = [], charModel = model;
-  for (const m of modelsToTry) {
+  for (const m of activeModels) {
     if (job.cancelRequested) { logLine('storyboard cancelled by user'); return { characters: [], frames: [] }; }
     if (outOfTime() || !timeForOneMoreCall()) { logLine('storyboard: time budget exhausted during characters — aborting model chain'); break; }
     try {
       let rawContent = await storyboardChat(m, charMsgs);
-      if (!rawContent) { logLine(`${m}: empty response, next`); continue; }
+      if (!rawContent) { lastStoryboardError = `${m}: empty response`; logLine(`${m}: empty response, next`); continue; }
       let parsed = await parseOrSalvage(rawContent, `characters (${m})`);
       let found = Array.isArray(parsed?.characters) ? parsed.characters : [];
       // One strict re-ask on the SAME model when the JSON is unusable — cheaper
       // than burning a fallback model and often fixes fence/prose wrapping.
-      // Skipped on Vercel: the extra call doubles a failing model's time cost
-      // and can blow the 300s function budget (hang at phase 1).
-      if (!found.length && !IS_VERCEL && !outOfTime()) {
+      // Skipped on Vercel and Giz: the extra call doubles a failing model's time/allowance cost.
+      if (!found.length && !IS_VERCEL && !isGizModel && !outOfTime()) {
         logLine(`${m}: characters JSON unusable — re-asking with strict JSON-only instruction`);
         const strictMsgs = [...charMsgs, { role: 'user', content: 'Your previous response was NOT valid JSON. Return ONLY the raw JSON object now — no markdown fences, no explanations, no text before or after. Start with { and end with }.' }];
         rawContent = await storyboardChat(m, strictMsgs);
@@ -3411,13 +3419,15 @@ async function generateStoryboard(script, model, targetDuration = 120, look = ''
         found = Array.isArray(parsed?.characters) ? parsed.characters : [];
       }
       if (found.length) { characters = found; charModel = m; break; }
+      lastStoryboardError = `${m}: response contained no valid characters JSON`;
       logLine(`${m}: no valid characters JSON, next`);
     } catch (e) {
       lastStoryboardError = `${m}: ${e.message}`;
       logLine(`${m}: ${e.message}, next`);
+      if (e.terminal || isGizModel) throw e;
     }
   }
-  if (!characters.length) throw new Error('all models failed for characters');
+  if (!characters.length) throw new Error(lastStoryboardError ? `Storyboard character generation failed; ${lastStoryboardError}` : 'all models failed for characters');
 
   characters = characters
     // Keep characters even when the model omitted `description` — synthesize one
@@ -3450,7 +3460,7 @@ async function generateStoryboard(script, model, targetDuration = 120, look = ''
     { role: 'user', content: `SCRIPT:\n${script}${lookBlock}${langBlock}\n\nLOCKED CHARACTERS:\n${charSummary}\n\nReturn ONLY the JSON object with "frames" key. Generate exactly ${frameCount} frames. Nothing else.` }
   ];
   let frames = [], frameModel = model;
-  for (const m of modelsToTry) {
+  for (const m of activeModels) {
     if (job.cancelRequested) { logLine('storyboard cancelled by user'); return { characters: [], frames: [] }; }
     if (outOfTime() || !timeForOneMoreCall()) { logLine('storyboard: time budget exhausted during frames — aborting model chain'); break; }
     try {
@@ -3460,8 +3470,8 @@ async function generateStoryboard(script, model, targetDuration = 120, look = ''
       let found = Array.isArray(parsed?.frames) ? parsed.frames : [];
       if (!found.length && Array.isArray(parsed)) found = parsed;
       // One strict re-ask on the SAME model when the JSON is unusable.
-      // Skipped on Vercel — doubles a failing model's time cost (budget hang).
-      if (!found.length && !IS_VERCEL && !outOfTime()) {
+      // Skipped on Vercel and Giz — avoids doubling a failing model's time/allowance cost.
+      if (!found.length && !IS_VERCEL && !isGizModel && !outOfTime()) {
         logLine(`${m}: frames JSON unusable — re-asking with strict JSON-only instruction`);
         const strictMsgs = [...frameMsgs, { role: 'user', content: 'Your previous response was NOT valid JSON. Return ONLY the raw JSON object now — no markdown fences, no explanations, no text before or after. Start with { and end with }.' }];
         rawContent = await storyboardChat(m, strictMsgs);
@@ -3476,6 +3486,7 @@ async function generateStoryboard(script, model, targetDuration = 120, look = ''
     } catch (e) {
       lastStoryboardError = `${m}: ${e.message}`;
       logLine(`${m}: ${e.message}, next`);
+      if (e.terminal || isGizModel) throw e;
     }
   }
   if (!frames.length) throw new Error(`Storyboard frame generation failed${!timeForOneMoreCall() ? ': request time budget exhausted' : ''}${lastStoryboardError ? `; ${lastStoryboardError}` : ''}`);
@@ -3503,8 +3514,8 @@ async function generateStoryboard(script, model, targetDuration = 120, look = ''
   // model fills the gap. One single re-ask was not enough (the same model often
   // answers short again) and on Vercel it was skipped entirely once the time
   // budget ran low, which is exactly how a 2-shot board ended up with 1 frame.
-  const topupModels = [frameModel, ...modelsToTry].filter((m, i, a) => m && a.indexOf(m) === i);
-  for (let attempt = 0; frames.length < frameCount && attempt < topupModels.length + 1; attempt++) {
+  const topupModels = isGizModel ? [] : [frameModel, ...modelsToTry].filter((m, i, a) => m && a.indexOf(m) === i);
+  for (let attempt = 0; frames.length < frameCount && attempt < topupModels.length + (topupModels.length ? 1 : 0); attempt++) {
     if (outOfTime() || !timeForOneMoreCall()) {
       logLine(`phase 2 returned ${frames.length}/${frameCount} frames — no time/budget for a top-up re-ask`);
       break;

@@ -155,13 +155,19 @@
       const m=treyVideo();
       if(m?.id===treySelection)return;
       treySelection=m?.id;
+      const currentLength=length?.value;
+      const currentSceneLength=get('sceneLength')?.value;
       if(previous){for(const [el,nodes,value]of previous){el.replaceChildren(...nodes);el.value=value;}previous=null;}
       if(!m)return;
       const controls=[resolution,length,get('ratio'),get('sceneLength')].filter(el=>el?.tagName==='SELECT');
       previous=controls.map(el=>[el,[...el.options].map(o=>o.cloneNode(true)),el.value]);
       if(resolution){resolution.replaceChildren(...m.resolutions.map(r=>new Option(r,r)));resolution.disabled=false;resolution.value=m.resolutions.find(r=>r.toLowerCase()==='1080p')||m.resolutions[0];}
-      if(length?.tagName==='SELECT'){length.replaceChildren(...m.durations.map(d=>new Option(d+'s',d)));length.value=m.defaultDuration;}
-      const sceneLength=get('sceneLength');if(sceneLength){sceneLength.replaceChildren(...[...new Set([...m.durations,30])].map(d=>new Option(d+'s',d)));sceneLength.value=m.defaultDuration;}
+      if(length?.tagName==='SELECT'){
+        const durations=length.id==='clipDuration'?[...new Set([...m.durations,20,25,30])].sort((a,b)=>a-b):m.durations;
+        length.replaceChildren(...durations.map(d=>new Option(m.durations.includes(d)?d+'s':d+'s (needs Seedance 2.5 / Magi 2 / Wan 3.0)',d)));
+        length.value=m.durations.includes(Number(currentLength))?String(currentLength):m.defaultDuration;
+      }
+      const sceneLength=get('sceneLength');if(sceneLength){const durations=[...new Set([...m.durations,20,25,30])].sort((a,b)=>a-b);sceneLength.replaceChildren(...durations.map(d=>new Option(d+'s',d)));sceneLength.value=durations.includes(Number(currentSceneLength))?String(currentSceneLength):m.defaultDuration;}
       if(length&&length.tagName!=='SELECT')length.value=m.defaultDuration;
       const ratio=get('ratio');if(ratio){const current=ratio.value;ratio.replaceChildren(...m.ratios.map(r=>new Option(r,r)));ratio.value=m.ratios.includes(current)?current:'16:9';}
     };

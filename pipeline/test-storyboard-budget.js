@@ -13,7 +13,7 @@ async function runScenario(slowCharacters) {
   const context = {
     IS_VERCEL: true, DEFAULT_LANGUAGE: 'en', LANGUAGES: [],
     STYLES: { cinematic: { label: 'Cinematic', prefix: '' } },
-    CHARACTERS_PROMPT: '', CHARS_JSON: 'characters', FRAMES_JSON: 'frames',
+    CHARACTERS_PROMPT: '', CHARS_JSON: 'characters', FRAMES_JSON: 'frames', storyPath: k => k,
     Date: { now: () => now }, job: { cancelRequested: false },
     storyboardFrameCount: () => 2, logLine: () => {},
     assetVault: { captureJSON: async () => {}, captureFile: async () => {} },
@@ -53,9 +53,41 @@ async function runScenario(slowCharacters) {
   else assert.equal(calls[2].model, 'gemini-3.8-flash', 'frame timeout must reach the next model');
 }
 
+async function runGizIsolationScenario() {
+  const calls = [];
+  const context = {
+    IS_VERCEL: true, DEFAULT_LANGUAGE: 'en', LANGUAGES: [],
+    STYLES: { cinematic: { label: 'Cinematic', prefix: '' } },
+    CHARACTERS_PROMPT: '', CHARS_JSON: 'characters', FRAMES_JSON: 'frames', storyPath: k => k,
+    Date: { now: () => 0 }, job: { cancelRequested: false },
+    storyboardFrameCount: () => 2, logLine: () => {},
+    assetVault: { captureJSON: async () => {}, captureFile: async () => {} },
+    buildFramesPrompt: () => '', lockSacredCharacter: c => c,
+    capProviderImagePrompt: p => p, writeJson: async () => {},
+    parseOrSalvage: async value => value,
+    chatCompletion: async (model, messages, tokens, temperature, options) => {
+      calls.push({ model, options });
+      if (calls.length === 1) {
+        assert.equal(options.timeoutMs, 180000);
+        return { characters: [{ name: 'Aarav', description: 'Calm architect.' }] };
+      }
+      throw Object.assign(new Error('Giz chat allowance or credits are exhausted.'), { terminal: true });
+    }
+  };
+  vm.createContext(context);
+  vm.runInContext(source.slice(start, end), context);
+  await assert.rejects(
+    () => context.generateStoryboard('Aarav designs a timber bridge.', 'giz:claude-opus-5-5'),
+    /Giz chat allowance/
+  );
+  assert.deepEqual(calls.map(c => c.model), ['giz:claude-opus-5-5', 'giz:claude-opus-5-5']);
+}
+
 (async () => {
   await runScenario(true);
   console.log('PASS: slow character failover still allows frame generation');
   await runScenario(false);
   console.log('PASS: frame timeout reaches fallback within the remaining budget');
+  await runGizIsolationScenario();
+  console.log('PASS: Giz storyboard selection never falls back to PaxSenix claude-haiku-5-5');
 })().catch(error => { console.error(error); process.exitCode = 1; });
